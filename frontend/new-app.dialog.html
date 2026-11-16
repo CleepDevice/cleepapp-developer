@@ -1,52 +1,148 @@
-<md-dialog aria-label="Add sensor dialog" flex="75">
-    <form ng-cloak>
+<md-dialog aria-label="Create application" class="developer-create-wizard">
+    <form ng-cloak layout="column" flex>
         <md-toolbar>
             <div class="md-toolbar-tools">
-                <h2>New application created</h2>
-                <span flex></span>
+                <h2>Create application</h2>
             </div>
         </md-toolbar>
 
-        <md-dialog-content class="md-dialog-content" layout-padding layout="column" layout-align="center stretch">
-            <div>
-                <h3>Your application skeleton has been successfully created.<h3>
-            </div>
-            <div layout="row" layout-align="start center" layout-padding>
-                <div>
-                    <cl-icon cl-icon="download-circle-outline" class="icon-md"></cl-icon>
-                </div>
-                <div>
-                    If you are developping remotely, please download code from the device to your editor. If you are developing directly on the device, you will find sources in /root/cleep/modules/{{developerCtl.newApplicationName}}
-                </div>
-            </div>
-            <div layout="row" layout-align="start center" layout-padding>
-                <div>
-                    <cl-icon cl-icon="reload" class="icon-md"></cl-icon>
-                </div>
-                <div>
-                    Cleep needs to be restarted to know your application. Closing this dialog will restart Cleep automatically.
-                </div>
-            </div>
-            <div layout="row" layout-align="start center" layout-padding>
-                <div>
-                    <cl-icon cl-icon="plus-circle-outline" class="icon-md"></cl-icon>
-                </div>
-                <div>
-                    After Cleep has restarted, go to "applications market" page and click on your application install button.
-                </div>
-            </div>
-            <div layout="row" layout-align="start center" layout-padding>
-                <div>
-                    <cl-icon cl-icon="check-circle-outline" class="icon-md"></cl-icon>
-                </div>
-                <div>
-                    Then your ready to code your new application. Enjoy ;-)
-                </div>
-            </div>
+        <md-dialog-content class="md-dialog-content developer-create-wizard-content" flex layout="column" layout-align="start stretch">
+            <config-tabs
+                cl-selected="developerCtl.wizard.tab"
+                cl-disabled-tabs="developerCtl.wizard.disabledTabs"
+                cl-sync-url="false"
+                cl-fill
+            >
+                <config-tab cl-id="name" cl-label="Name" cl-icon="form-textbox">
+                    <config-text
+                        cl-title="Application name"
+                        cl-subtitle="Lowercase letters and digits only, at least 3 characters, must start with a letter"
+                        cl-model="developerCtl.wizard.name"
+                    ></config-text>
+                    <config-select
+                        cl-title="Category"
+                        cl-subtitle="Market section where your application is listed"
+                        cl-options="developerCtl.wizardCategoryOptions"
+                        cl-model="developerCtl.wizard.category"
+                        cl-empty="Select a category"
+                    ></config-select>
+                    <config-note
+                        cl-type="note"
+                        cl-icon="{{ developerCtl.wizardCategoryIcon() }}"
+                        cl-note="{{ developerCtl.wizardCategoryDescription() }}"
+                    ></config-note>
+                    <config-chips
+                        cl-title="Tags"
+                        cl-subtitle="Keywords so users can find your app in market search (press Enter to add)"
+                        cl-model="developerCtl.wizard.tags"
+                        cl-readonly="false"
+                        cl-removable="true"
+                        cl-placeholder="Add a tag"
+                    ></config-chips>
+                </config-tab>
+
+                <config-tab cl-id="type" cl-label="Type" cl-icon="puzzle">
+                    <config-select
+                        cl-title="Application type"
+                        cl-subtitle="Core base class for the generated module"
+                        cl-options="developerCtl.wizardBaseClassOptions"
+                        cl-model="developerCtl.wizard.baseClass"
+                    ></config-select>
+                    <config-note
+                        cl-type="note"
+                        cl-icon="{{ developerCtl.wizardBaseClassIcon() }}"
+                        cl-note="{{ developerCtl.wizardBaseClassDescription() }}"
+                    ></config-note>
+                </config-tab>
+
+                <config-tab cl-id="firmware" cl-label="Firmware" cl-icon="chip">
+                    <config-note
+                        cl-type="info"
+                        cl-icon="chip"
+                        cl-note="A Pico firmware is an optional electronic companion for your app (sensors, LEDs, custom boards). Sources live under firmwares/ and are built from the Firmware tab, then flashed from CleepDesktop."
+                    ></config-note>
+                    <config-checkbox
+                        cl-title="Add a Pico firmware skeleton"
+                        cl-subtitle="Creates firmwares/&lt;app&gt;/ with CMakeLists.txt, main.c and firmware.manifest (UF2)"
+                        cl-model="developerCtl.wizard.withFirmware"
+                    ></config-checkbox>
+                </config-tab>
+
+                <config-tab cl-id="build" cl-label="Build" cl-icon="hammer">
+                    <config-note
+                        ng-if="!developerCtl.wizard.created"
+                        cl-type="info"
+                        cl-icon="information"
+                        cl-note="Ready to create <b>{{ developerCtl.wizardNormalizedName() }}</b> ({{ developerCtl.wizard.baseClass }}, {{ developerCtl.wizard.category }}{{ developerCtl.wizard.withFirmware ? ', with firmware' : '' }}). Click the <b>Create application</b> button below."
+                    ></config-note>
+
+                    <!-- Always mounted: idle bar at 0%, indeterminate while creating, 100% when done/failed -->
+                    <div class="developer-create-progress">
+                        <config-progress
+                            ng-if="!developerCtl.wizard.creating"
+                            cl-title="{{ developerCtl.wizardProgressTitle() }}"
+                            cl-subtitle="{{ developerCtl.wizardProgressSubtitle() }}"
+                            cl-icon="cog"
+                            cl-infinite="false"
+                            cl-model="developerCtl.wizard.progress"
+                            cl-style="{{ developerCtl.wizard.error ? 'md-warn' : 'md-primary' }}"
+                        ></config-progress>
+                        <config-progress
+                            ng-if="developerCtl.wizard.creating"
+                            cl-title="{{ developerCtl.wizardProgressTitle() }}"
+                            cl-subtitle="{{ developerCtl.wizardProgressSubtitle() }}"
+                            cl-icon="cog"
+                            cl-infinite="true"
+                        ></config-progress>
+                    </div>
+
+                    <config-note
+                        ng-if="developerCtl.wizard.error"
+                        cl-type="error"
+                        cl-icon="alert-circle"
+                        cl-note="{{ developerCtl.wizard.error }}"
+                    ></config-note>
+
+                    <config-note
+                        ng-if="developerCtl.wizard.created"
+                        cl-type="success"
+                        cl-icon="check-circle"
+                        cl-note="Application <b>{{ developerCtl.wizardNormalizedName() }}</b> created successfully. Restart Cleep now to load it and apply the changes."
+                    ></config-note>
+                </config-tab>
+            </config-tabs>
         </md-dialog-content>
 
-        <md-dialog-actions layout="row">
-            <md-button ng-click="developerCtl.restartCleep()">Close</md-button>
+        <md-dialog-actions layout="row" layout-align="start center">
+            <md-button
+                class="md-raised"
+                ng-if="!developerCtl.wizard.created"
+                ng-click="developerCtl.cancelCreateWizard()"
+                ng-disabled="developerCtl.wizard.creating"
+            >Cancel</md-button>
+            <span flex></span>
+            <md-button
+                class="md-raised"
+                ng-if="developerCtl.wizard.tab !== 'name' && !developerCtl.wizard.created"
+                ng-click="developerCtl.wizardPrev()"
+                ng-disabled="developerCtl.wizard.creating"
+            >Back</md-button>
+            <md-button
+                class="md-primary md-raised"
+                ng-if="developerCtl.wizard.tab !== 'build'"
+                ng-click="developerCtl.wizardNext()"
+            >Next</md-button>
+            <md-button
+                class="md-primary md-raised"
+                ng-if="developerCtl.wizard.tab === 'build' && !developerCtl.wizard.created"
+                ng-click="developerCtl.wizardCreate()"
+                ng-disabled="developerCtl.wizard.creating"
+            >Create application</md-button>
+            <md-button
+                class="md-primary md-raised"
+                ng-if="developerCtl.wizard.created"
+                ng-click="developerCtl.restartCleep()"
+            >Close and restart Cleep</md-button>
         </md-dialog-actions>
     </form>
 </md-dialog>

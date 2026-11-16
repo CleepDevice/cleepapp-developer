@@ -9,22 +9,25 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
     var self = this;
     self.testsOutput = [];
     self.docsOutput = [];
+    self.firmwareOutput = [];
     self.docsHtml = "";
     self.breakingChanges = {};
     self.syncInProgress = false;
+    self.testsRunning = false;
+    self.testsLastResult = null;
 
     /**
-     * Start remotedev
+     * Append event messages without string-as-array corruption.
      */
-    self.startRemotedev = function() {
-        return rpcService.sendCommand('start_remotedev', 'developer', undefined, 15);
-    };
-
-    /**
-     * Stop remotedev
-     */
-    self.stopRemotedev = function() {
-        return rpcService.sendCommand('stop_remotedev', 'developer', undefined, 15);
+    self.__appendMessages = function(target, messages) {
+        if (messages == null) {
+            return;
+        }
+        if (Array.isArray(messages)) {
+            Array.prototype.push.apply(target, messages);
+            return;
+        }
+        target.push(String(messages));
     };
 
     /**
@@ -56,10 +59,25 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
     };
 
     /**
-     * Create new applicatin skeleton
+     * Clone/pull official Cleep core into /root/cleep-dev (cleep-cli coreget).
+     * Can overwrite local workspace sources.
      */
-    self.createApplication = function(moduleName) {
-        return rpcService.sendCommand('create_application', 'developer', {'module_name': moduleName}, 10);
+    self.syncCoreSources = function() {
+        return rpcService.sendCommand('sync_core_sources', 'developer', {}, 300);
+    };
+
+    /**
+     * Create new application skeleton
+     */
+    self.createApplication = function(moduleName, options) {
+        options = options || {};
+        return rpcService.sendCommand('create_application', 'developer', {
+            'module_name': moduleName,
+            'base_class': options.baseClass || 'CleepModule',
+            'category': options.category || 'APPLICATION',
+            'tags': options.tags || [],
+            'with_firmware': !!options.withFirmware,
+        }, 60);
     };
 
     /**
@@ -67,7 +85,13 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
      */
     self.launchTests = function(moduleName) {
         self.testsOutput.splice(0, self.testsOutput.length);
-        return rpcService.sendCommand('launch_tests', 'developer', {'module_name': moduleName});
+        self.testsRunning = true;
+        self.testsLastResult = null;
+        return rpcService.sendCommand('launch_tests', 'developer', {'module_name': moduleName})
+            .catch(function(err) {
+                self.testsRunning = false;
+                throw err;
+            });
     };
 
     /**
@@ -75,7 +99,32 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
      */
     self.getLastCoverageReport = function(moduleName) {
         self.testsOutput.splice(0, self.testsOutput.length);
-        return rpcService.sendCommand('get_last_coverage_report', 'developer', {'module_name': moduleName});
+        self.testsRunning = true;
+        self.testsLastResult = null;
+        return rpcService.sendCommand('get_last_coverage_report', 'developer', {'module_name': moduleName})
+            .catch(function(err) {
+                self.testsRunning = false;
+                throw err;
+            });
+    };
+
+    self.__onTestsOutputMessages = function(messages) {
+        const lines = Array.isArray(messages) ? messages : [messages];
+        for (const line of lines) {
+            const text = String(line == null ? '' : line);
+            if (text.indexOf('===== Done =====') !== -1) {
+                self.testsRunning = false;
+                self.testsLastResult = { ok: true };
+                $rootScope.$broadcast('developer.tests.finished', self.testsLastResult);
+                return;
+            }
+            if (text.indexOf('===== Tests execution crashes') !== -1) {
+                self.testsRunning = false;
+                self.testsLastResult = { ok: false, message: text };
+                $rootScope.$broadcast('developer.tests.finished', self.testsLastResult);
+                return;
+            }
+        }
     };
 
     /**
@@ -122,6 +171,106 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
     };
 
     /**
+     * Transform breaking-changes check result to HTML (same visual language as doc report).
+     */
+    self.breakingChangesToHtml = function(result) {
+        result = result || {};
+        const errors = result.errors || [];
+        const warnings = result.warnings || [];
+        const errorCount = errors.length;
+        const warnCount = warnings.length;
+        const status = errorCount ? 'error' : (warnCount ? 'warn' : 'ok');
+        const statusLabel = status === 'error'
+            ? 'breaking changes'
+            : (status === 'warn' ? 'warnings only' : 'compatible');
+
+        let html = '<div class="doc-report breaking-report">';
+        html += '<div class="doc-report-summary">';
+        html += '<span class="doc-badge doc-badge-' + status + '">' + statusLabel + '</span>';
+        html += '<span class="' + (errorCount ? 'doc-summary-error' : '') + '">'
+            + errorCount + ' breaking change' + (errorCount === 1 ? '' : 's') + '</span>';
+        html += '<span class="' + (warnCount ? 'doc-summary-warn' : '') + '">'
+            + warnCount + ' warning' + (warnCount === 1 ? '' : 's') + '</span>';
+        html += '</div>';
+
+        if (!errorCount && !warnCount) {
+            html += '<div class="doc-cmd doc-cmd-ok">';
+            html += '<p class="doc-cmd-short">No breaking changes or warnings detected '
+                + 'against the latest published documentation.</p>';
+            html += '</div></div>';
+            return html;
+        }
+
+        const groups = self.__groupBreakingMessages(errors, warnings);
+        for (const group of groups) {
+            const groupStatus = group.errors.length
+                ? 'error'
+                : (group.warnings.length ? 'warn' : 'ok');
+            html += '<div class="doc-cmd doc-cmd-' + groupStatus + '">';
+            html += '<div class="doc-cmd-header">';
+            if (group.command) {
+                html += '<code class="doc-cmd-name">'
+                    + self.__specialsToHtml(group.command) + '</code>';
+            } else {
+                html += '<span class="doc-cmd-short">Other</span>';
+            }
+            const badge = group.errors.length
+                ? 'breaking'
+                : (group.warnings.length ? 'warnings' : 'ok');
+            html += '<span class="doc-badge doc-badge-' + groupStatus + '">' + badge + '</span>';
+            html += '</div>';
+
+            if (group.errors.length) {
+                html += '<div class="doc-alerts"><div class="doc-section-label">Breaking changes</div>';
+                for (const msg of group.errors) {
+                    html += '<div class="doc-alert doc-alert-error">'
+                        + self.__specialsToHtml(msg) + '</div>';
+                }
+                html += '</div>';
+            }
+            if (group.warnings.length) {
+                html += '<div class="doc-alerts"><div class="doc-section-label">Warnings</div>';
+                for (const msg of group.warnings) {
+                    html += '<div class="doc-alert doc-alert-warn">'
+                        + self.__specialsToHtml(msg) + '</div>';
+                }
+                html += '</div>';
+            }
+            html += '</div>';
+        }
+
+        html += '</div>';
+        return html;
+    };
+
+    self.__groupBreakingMessages = function(errors, warnings) {
+        const byCommand = {};
+        const order = [];
+
+        const push = function(kind, raw) {
+            const text = String(raw || '');
+            const match = text.match(/^Command\s+(\S+)\s+([\s\S]*)$/i);
+            const command = match ? match[1] : null;
+            const detail = match ? match[2] : text;
+            const key = command || '';
+            if (!byCommand[key]) {
+                byCommand[key] = { command: command, errors: [], warnings: [] };
+                order.push(key);
+            }
+            byCommand[key][kind].push(detail);
+        };
+
+        for (const error of errors) {
+            push('errors', error);
+        }
+        for (const warning of warnings) {
+            push('warnings', warning);
+        }
+
+        return order.map(function(key) { return byCommand[key]; });
+    };
+
+    /**
      * Reset docs variables
      */
     self.__resetDoc = function() {
@@ -133,135 +282,178 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
      * Transform check doc from json to html
      */
     self.__checkDocToHtml = function(doc, check) {
-        let html = "<ul>";
+        doc = doc || {};
+        check = check || {};
 
-        // general error+warn
+        let errorCount = 0;
+        let warnCount = 0;
+        for (const fnName of Object.keys(doc)) {
+            errorCount += (check[fnName]?.errors || []).length;
+            warnCount += (check[fnName]?.warnings || []).length;
+        }
+
+        let html = '<div class="doc-report">';
+        html += '<div class="doc-report-summary">';
+        html += '<span>' + Object.keys(doc).length + ' commands</span>';
+        html += '<span class="' + (errorCount ? 'doc-summary-error' : '') + '">'
+            + errorCount + ' error' + (errorCount === 1 ? '' : 's') + '</span>';
+        html += '<span class="' + (warnCount ? 'doc-summary-warn' : '') + '">'
+            + warnCount + ' warning' + (warnCount === 1 ? '' : 's') + '</span>';
+        html += '</div>';
+
         if (check.error) {
-            html += `<li class="doc-function"><span class="doc-red">General error:</span>&nbsp;${check.error}</li>`;
+            html += '<div class="doc-alert doc-alert-error">'
+                + self.__specialsToHtml(String(check.error)) + '</div>';
         }
 
         for (const [fnName, data] of Object.entries(doc)) {
-            html += "<li class=\"doc-function\"><span>Command " + fnName + "</span><ul>";
+            const errors = check[fnName]?.errors || [];
+            const warns = check[fnName]?.warnings || [];
+            const status = errors.length ? 'error' : (warns.length ? 'warn' : 'ok');
+            const statusLabel = status === 'error' ? 'errors' : (status === 'warn' ? 'warnings' : 'ok');
 
-            // errors
-            const errors =  check[fnName]?.errors || [];
-            if (errors.length > 0) {
-                html += self.__docGenerateHtmlErrors(errors);
-            }
+            html += '<div class="doc-cmd doc-cmd-' + status + '">';
+            html += '<div class="doc-cmd-header">';
+            html += '<code class="doc-cmd-name">' + self.__specialsToHtml(fnName) + '</code>';
+            html += '<span class="doc-badge doc-badge-' + status + '">' + statusLabel + '</span>';
+            html += '</div>';
 
-            // warnings
-            const warns =  check[fnName]?.warnings || [];
-            if (warns.length > 0) {
-                html += self.__docGenerateHtmlErrors(warns);
+            const shortDesc = data.descriptions?.short;
+            const longDesc = data.descriptions?.long;
+            if (shortDesc) {
+                html += '<p class="doc-cmd-short">' + self.__specialsToHtml(shortDesc) + '</p>';
             }
-
-            // args
-            if (data.args?.length > 0) {
-                html += "<li><span>Args</span><ul>";
+            if (longDesc) {
+                html += '<p class="doc-cmd-long">' + self.__specialsToHtml(longDesc) + '</p>';
             }
-            for (const arg of data.args) {
-                const argName = arg.name;
-                html += "<li><span>" + argName + "</span><ul><li>Type: " + self.__specialsToHtml(arg.type) + "</li>";
-                if (arg.optional) {
-                    html += "<li>Optional: true</li>";
-                }
-                if (arg.default !== null) {
-                    html += "<li>default: " + arg.default + "</li>";
-                }
-                html += "<li>Description: " + arg.description + "</li>";
-
-                html += self.__docGenerateHtmlFormats(arg.formats);
-                html += "</ul></li>";
-            }
-            if (data.args?.length > 0) {
-                html += "</ul></li>";
+            if (data.deprecated) {
+                html += '<div class="doc-alert doc-alert-warn">Deprecated: '
+                    + self.__specialsToHtml(String(data.deprecated)) + '</div>';
             }
 
-            // returns
-            if (data.returns?.length > 0) {
-                html += "<li><span>Returns</span><ul>";
-            }
-            for (const ret of data.returns) {
-                html += "<li><span>" + self.__specialsToHtml(ret.type) + "</span>";
-                html += "<ul>";
-                html += "<li>Description: " + ret.description + "</li>";
-
-                html += self.__docGenerateHtmlFormats(ret.formats);
-                html += "</ul></li>";
-            }
-            if (data.returns?.length > 0) {
-                html += "</ul></li>";
-            }
-
-            // raises
-            if (data.raises?.length > 0) {
-                html += "<li><span>Raises</span><ul>";
-            }
-            for (const raise of data.raises) {
-                html += "<li><span>" + self.__specialsToHtml(raise.type) + "</span><ul><li>Description: " + raise.description + "</li>";
-                html += "</ul></li>";
-            }
-            if (data.raises?.length > 0) {
-                html += "</ul></li>";
-            }
-            html += "</ul></li>";
+            html += self.__docGenerateHtmlAlerts('error', errors);
+            html += self.__docGenerateHtmlAlerts('warn', warns);
+            html += self.__docGenerateHtmlArgs(data.args);
+            html += self.__docGenerateHtmlReturns(data.returns);
+            html += self.__docGenerateHtmlRaises(data.raises);
+            html += '</div>';
         }
-        html += "</ul>";
 
+        html += '</div>';
         return html;
-    }
+    };
+
+    self.__docGenerateHtmlAlerts = function(kind, items) {
+        if (!items?.length) {
+            return '';
+        }
+        const title = kind === 'error' ? 'Errors' : 'Warnings';
+        let html = '<div class="doc-alerts">';
+        html += '<div class="doc-section-label">' + title + '</div>';
+        for (const item of items) {
+            html += '<div class="doc-alert doc-alert-' + kind + '">'
+                + self.__specialsToHtml(String(item)) + '</div>';
+        }
+        html += '</div>';
+        return html;
+    };
+
+    self.__docGenerateHtmlArgs = function(args) {
+        if (!args?.length) {
+            return '';
+        }
+        let html = '<div class="doc-section"><div class="doc-section-label">Arguments</div>';
+        for (const arg of args) {
+            html += '<div class="doc-param">';
+            html += '<div class="doc-param-head">';
+            html += '<code>' + self.__specialsToHtml(arg.name || '') + '</code>';
+            html += self.__docTypeBadge(arg.type);
+            if (arg.optional) {
+                html += '<span class="doc-pill">optional</span>';
+            }
+            if (arg.default !== null && arg.default !== undefined) {
+                html += '<span class="doc-pill">default: '
+                    + self.__specialsToHtml(String(arg.default)) + '</span>';
+            }
+            html += '</div>';
+            if (arg.description) {
+                html += '<p class="doc-param-desc">'
+                    + self.__specialsToHtml(arg.description) + '</p>';
+            }
+            html += self.__docGenerateHtmlFormats(arg.formats);
+            html += '</div>';
+        }
+        html += '</div>';
+        return html;
+    };
+
+    self.__docGenerateHtmlReturns = function(returns) {
+        if (!returns?.length) {
+            return '';
+        }
+        let html = '<div class="doc-section"><div class="doc-section-label">Returns</div>';
+        for (const ret of returns) {
+            html += '<div class="doc-param">';
+            html += '<div class="doc-param-head">' + self.__docTypeBadge(ret.type) + '</div>';
+            if (ret.description) {
+                html += '<p class="doc-param-desc">'
+                    + self.__specialsToHtml(ret.description) + '</p>';
+            }
+            html += self.__docGenerateHtmlFormats(ret.formats);
+            html += '</div>';
+        }
+        html += '</div>';
+        return html;
+    };
+
+    self.__docGenerateHtmlRaises = function(raises) {
+        if (!raises?.length) {
+            return '';
+        }
+        let html = '<div class="doc-section"><div class="doc-section-label">Raises</div>';
+        for (const raise of raises) {
+            html += '<div class="doc-param">';
+            html += '<div class="doc-param-head">' + self.__docTypeBadge(raise.type) + '</div>';
+            if (raise.description) {
+                html += '<p class="doc-param-desc">'
+                    + self.__specialsToHtml(raise.description) + '</p>';
+            }
+            html += '</div>';
+        }
+        html += '</div>';
+        return html;
+    };
+
+    self.__docTypeBadge = function(type) {
+        if (!type) {
+            return '';
+        }
+        return '<span class="doc-type">' + self.__specialsToHtml(String(type)) + '</span>';
+    };
 
     self.__docGenerateHtmlFormats = function(formats) {
-        let html = "";
-        if (formats?.length) {
-            html += "<li><span>Formats</span>:<ul>";
+        if (!formats?.length) {
+            return '';
         }
+        let html = '<div class="doc-formats">';
         for (const format of formats) {
-            html += "<li>" + format + "</li>";
+            html += '<code class="doc-format">' + self.__specialsToHtml(String(format)) + '</code>';
         }
-        if (formats?.length) {
-            html += "</ul></li>";
-        }
-
+        html += '</div>';
         return html;
-    }
-
-    self.__docGenerateHtmlErrors = function(errors) {
-        let html = "";
-        if (errors.length > 0) {
-            html += "<li><span>Errors:</span><ul class=\"doc-errors\">"
-        }
-        for (const error of errors) {
-            html += "<li>" + error + "</li>";
-        }
-        if (errors.length > 0) {
-            html += "</ul></li>";
-        }
-        return html;
-    }
-
-    self.__docGenerateHtmlWarns = function(warns) {
-        let html = "";
-        if (warns.length > 0) {
-            html += "<li><span>Warnings:</span><ul class=\"doc-warns\">"
-        }
-        for (const warn of warns) {
-            html += "<li>" + warn + "</li>";
-        }
-        if (warns.length > 0) {
-            html += "</ul></li>";
-        }
-        return html;
-    }
+    };
 
     /**
      * Encode specials chars to HTML
      */
     self.__specialsToHtml = function (raw) {
-        return raw.replace(/[\u00A0-\u9999<>\&]/g, function(i) {
+        if (raw == null) {
+            return '';
+        }
+        return String(raw).replace(/[\u00A0-\u9999<>\&]/g, function(i) {
             return '&#'+i.charCodeAt(0)+';';
         });
-    }
+    };
 
     /**
      * Watch for config changes
@@ -316,14 +508,58 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
      * Catch tests events
      */
     $rootScope.$on('developer.tests.output', function(event, uuid, params) {
-        self.testsOutput = self.testsOutput.concat(params.messages);
+        self.__appendMessages(self.testsOutput, params && params.messages);
+        self.__onTestsOutputMessages(params && params.messages);
     });
 
     /**
      * Catch docs events
      */
     $rootScope.$on('developer.docs.output', function(event, uuid, params) {
-        self.docsOutput = self.docsOutput.concat(params.messages);
+        self.__appendMessages(self.docsOutput, params && params.messages);
     });
+
+    /**
+     * Catch firmware / Pico SDK console events
+     */
+    $rootScope.$on('developer.firmware.output', function(event, uuid, params) {
+        self.__appendMessages(self.firmwareOutput, params && params.messages);
+    });
+
+    self.picoSdkInfo = function() {
+        return rpcService.sendCommand('pico_sdk_info', 'developer', {}, 30);
+    };
+
+    self.picoSdkInstall = function() {
+        self.firmwareOutput.splice(0, self.firmwareOutput.length);
+        return rpcService.sendCommand('pico_sdk_install', 'developer', {});
+    };
+
+    self.picoSdkUpdate = function() {
+        self.firmwareOutput.splice(0, self.firmwareOutput.length);
+        return rpcService.sendCommand('pico_sdk_update', 'developer', {});
+    };
+
+    self.picoSdkUninstall = function() {
+        return rpcService.sendCommand('pico_sdk_uninstall', 'developer', {}, 60);
+    };
+
+    self.picoFirmwareStatus = function(moduleName) {
+        return rpcService.sendCommand(
+            'pico_firmware_status',
+            'developer',
+            {'module_name': moduleName},
+            30
+        );
+    };
+
+    self.picoFirmwareBuild = function(moduleName, firmware) {
+        self.firmwareOutput.splice(0, self.firmwareOutput.length);
+        const params = {'module_name': moduleName};
+        if (firmware) {
+            params.firmware = firmware;
+        }
+        return rpcService.sendCommand('pico_firmware_build', 'developer', params);
+    };
 }]);
 

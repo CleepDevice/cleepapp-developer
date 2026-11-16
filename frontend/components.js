@@ -389,7 +389,7 @@ function() {
 '></config-text>',
             },
             'config-text-viewer': {
-                description: 'Full-height text (or HTML) viewer with optional toolbar buttons.',
+                description: 'Fixed-height text (or HTML) viewer: toolbar stays put, body scrolls. Set a height on the host (e.g. CSS height: 360px).',
                 bindings: 'cl-title, cl-text, cl-is-html, cl-empty, cl-style, cl-buttons',
                 example:
 '<config-text-viewer\n' +
@@ -513,15 +513,13 @@ function() {
             doc: '<',
         },
         template:
-            '<md-card ng-if="open && doc" class="components-doc-card">' +
-                '<md-card-content>' +
-                    '<div class="md-subhead components-doc-title">Usage</div>' +
-                    '<div class="md-body-1 components-doc-desc">{{ doc.description }}</div>' +
-                    '<div class="md-caption components-doc-bindings" ng-if="doc.bindings">' +
-                        '<strong>Bindings:</strong> {{ doc.bindings }}' +
-                    '</div>' +
-                    '<pre class="components-doc-code">{{ doc.example }}</pre>' +
-                '</md-card-content>' +
-            '</md-card>',
+            '<div ng-if="open && doc" class="components-doc-card">' +
+                '<div class="md-subhead components-doc-title">Usage</div>' +
+                '<div class="md-body-1 components-doc-desc">{{ doc.description }}</div>' +
+                '<div class="md-caption components-doc-bindings" ng-if="doc.bindings">' +
+                    '<strong>Bindings:</strong> {{ doc.bindings }}' +
+                '</div>' +
+                '<pre class="components-doc-code">{{ doc.example }}</pre>' +
+            '</div>',
     };
 }]);

@@ -84,17 +84,23 @@ class TestDeveloper(unittest.TestCase):
         )
         self.module._get_device_count = Mock(return_value=1)
         self.module.get_module_devices = Mock(return_value=devices)
-        self.module._Developer__start_watcher = Mock()
+        self.module._Developer__ensure_watch_service = Mock()
+        self.module._Developer__ensure_core_repo = Mock()
+        self.module._Developer__uninstall_legacy_remotedev = Mock()
+        self.module._Developer__enable_dev_frontend_nocache = Mock()
         self.module.cleep_filesystem.enable_write.reset_mock()
 
         self.module._configure()
         self.module.cleep_filesystem.enable_write.assert_not_called()
+        self.module._Developer__enable_dev_frontend_nocache.assert_called()
 
         self.module._on_start()
         self.module.cleep_filesystem.enable_write.assert_called_with(
             root=True, boot=True
         )
-        self.module._Developer__start_watcher.assert_called()
+        self.module._Developer__uninstall_legacy_remotedev.assert_called()
+        self.module._Developer__ensure_core_repo.assert_called()
+        self.module._Developer__ensure_watch_service.assert_called()
 
     def test_configure_add_device(self):
         self.init(False)
@@ -140,64 +146,113 @@ class TestDeveloper(unittest.TestCase):
 
     def test_on_start(self):
         self.init(False, mock_on_start=False)
-        self.module._Developer__start_watcher = Mock()
+        self.module._Developer__ensure_watch_service = Mock()
+        self.module._Developer__ensure_core_repo = Mock()
+        self.module._Developer__uninstall_legacy_remotedev = Mock()
+        self.module._Developer__enable_dev_frontend_nocache = Mock()
 
         self.session.start_module(self.module)
 
-        self.assertTrue(self.module._Developer__start_watcher.called)
+        self.assertTrue(self.module._Developer__uninstall_legacy_remotedev.called)
+        self.assertTrue(self.module._Developer__ensure_core_repo.called)
+        self.assertTrue(self.module._Developer__ensure_watch_service.called)
+        self.module._Developer__enable_dev_frontend_nocache.assert_called()
 
-    def test_on_stop(self):
+    @patch("cleep.rpcserver.set_cache_control")
+    def test_enable_dev_frontend_nocache(self, set_cache_control_mock):
+        self.init()
+        self.module.frontend_restart_event = Mock()
+
+        self.module._Developer__enable_dev_frontend_nocache(restart_ui=True)
+
+        set_cache_control_mock.assert_called_with(False)
+        self.module.frontend_restart_event.send.assert_called_with(to="rpc")
+
+    def test_on_stop_keeps_watch_service(self):
         self.init(False, mock_on_start=False, mock_on_stop=False)
-        self.module._Developer__watcher_task = Mock()
         self.module._Developer__tests_task = Mock()
         self.module._Developer__docs_task = Mock()
-        self.module._Developer__start_watcher = Mock()
-        self.module._Developer__launch_tests = Mock()
-        self.module._Developer__generate_documentation = Mock()
+        self.module._Developer__ensure_watch_service = Mock()
+        self.module._Developer__ensure_core_repo = Mock()
+        self.module._Developer__uninstall_legacy_remotedev = Mock()
+        self.module._Developer__stop_watch_service = Mock()
 
         self.session.start_module(self.module)
         self.module._on_stop()
 
-        self.assertTrue(self.module._Developer__watcher_task.stop.called)
+        self.module._Developer__stop_watch_service.assert_not_called()
         self.assertTrue(self.module._Developer__tests_task.stop.called)
         self.assertTrue(self.module._Developer__docs_task.stop.called)
 
     @patch("backend.developer.Console")
-    @patch("backend.developer.EndlessConsole")
-    def test_start_watcher(self, endless_console_mock, console_mock):
+    def test_ensure_watch_service(self, console_mock):
+        self.init()
+        console_mock.return_value.command.side_effect = [
+            {"returncode": 0, "stdout": "", "stderr": ""},  # watchsvc install
+            {"returncode": 0, "stdout": "", "stderr": ""},  # watchsvc enable
+            {"returncode": 0, "stdout": ["active"], "stderr": ""},  # watchsvc status
+        ]
+
+        self.module._Developer__ensure_watch_service()
+
+        calls = [c.args[0] for c in console_mock.return_value.command.call_args_list]
+        self.assertFalse(any("pkill" in c for c in calls))
+        self.assertIn("/usr/local/bin/cleep-cli watchsvc install", calls)
+        self.assertFalse(any("restart-if-active" in c for c in calls))
+        self.assertTrue(any("watchsvc enable" in c for c in calls))
+        self.assertTrue(any("watchsvc status" in c for c in calls))
+
+    @patch("backend.developer.os.path.isdir", return_value=True)
+    @patch("backend.developer.Console")
+    def test_ensure_core_repo_skips_when_workspace_exists(self, console_mock, _isdir):
         self.init()
 
-        self.module._Developer__start_watcher()
+        self.module._Developer__ensure_core_repo()
 
-        console_mock.return_value.command.assert_called()
-        endless_console_mock.return_value.start.assert_called()
+        console_mock.return_value.command.assert_not_called()
 
-    def test_watcher_callback(self):
-        self.init(False)
-        self.module._Developer__watcher_task = Mock()
-        self.module._Developer__start_watcher = Mock()
-        self.module.logger = Mock()
+    @patch("backend.developer.os.path.isdir", return_value=False)
+    @patch("backend.developer.Console")
+    def test_ensure_core_repo_runs_coreget_when_missing(self, console_mock, _isdir):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": [],
+            "stderr": [],
+        }
 
-        self.session.start_module(self.module)
-        self.module._Developer__watcher_callback("stdout", "stderr")
+        self.module._Developer__ensure_core_repo()
 
-        self.module.logger.error.assert_called_with(
-            "Error on watcher: %s %s", "stdout", "stderr"
+        console_mock.return_value.command.assert_called_with(
+            "/usr/local/bin/cleep-cli coreget", timeout=300.0
         )
 
-    def test_watcher_end_callback(self):
-        self.init(False, mock_on_start=False)
-        self.module._Developer__watcher_task = Mock()
-        self.module._Developer__tests_task = Mock()
-        self.module._Developer__start_watcher = Mock()
-        self.module.logger = Mock()
+    @patch("backend.developer.Console")
+    def test_sync_core_sources(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": [],
+            "stderr": [],
+        }
 
-        self.session.start_module(self.module)
-        self.module._Developer__watcher_end_callback(666, False)
+        self.assertTrue(self.module.sync_core_sources())
+        console_mock.return_value.command.assert_called_with(
+            "/usr/local/bin/cleep-cli coreget", timeout=300.0
+        )
 
-        self.module.logger.error.assert_called()
-        self.session.assert_event_called("developer.tests.output")
-        self.assertEqual(self.module._Developer__start_watcher.call_count, 2)
+    @patch("backend.developer.Console")
+    def test_sync_core_sources_failure(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 1,
+            "stdout": ["Pulling core repository..."],
+            "stderr": ['fatal: something went wrong'],
+        }
+
+        with self.assertRaises(CommandError) as cm:
+            self.module.sync_core_sources()
+        self.assertIn("fatal: something went wrong", str(cm.exception))
 
     def test_get_module_devices(self):
         self.init(True)
@@ -318,6 +373,8 @@ class TestDeveloper(unittest.TestCase):
     @patch("backend.developer.Console")
     def test_create_application(self, console_mock):
         self.init()
+        self.module._Developer__stop_watch_service = Mock()
+        self.module._Developer__start_watch_service = Mock()
         console_mock.return_value.command.return_value = {
             "returncode": 0,
             "stdout": "stdout",
@@ -329,7 +386,11 @@ class TestDeveloper(unittest.TestCase):
 
         self.module.create_application("test")
 
-        console_mock.return_value.command.assert_called()
+        self.assertEqual(console_mock.return_value.command.call_count, 2)
+        self.module._Developer__stop_watch_service.assert_called()
+        self.module._Developer__start_watch_service.assert_called_with(
+            skip_catchup=True
+        )
         self.session.command_called_with(
             "register_local_module", {"module_name": "test"}, "update"
         )
@@ -337,16 +398,54 @@ class TestDeveloper(unittest.TestCase):
     @patch("backend.developer.Console")
     def test_create_application_exception(self, console_mock):
         self.init()
+        self.module._Developer__stop_watch_service = Mock()
+        self.module._Developer__start_watch_service = Mock()
         console_mock.return_value.command.return_value = {
             "returncode": 1,
-            "stdout": "stdout",
-            "stderr": "stderr",
+            "stdout": [
+                'Creating module "test" in "/root/cleep-dev/modules/test"',
+                'Module "test" already exists in "/root/cleep-dev/modules/test"',
+            ],
+            "stderr": [],
         }
 
-        with self.assertRaises(Exception) as cm:
+        with self.assertRaises(CommandError) as cm:
             self.module.create_application("test")
-        self.assertEqual(
-            str(cm.exception), "Error during application creation. Check Cleep logs."
+        self.assertIn("already exists", str(cm.exception))
+        self.module._Developer__start_watch_service.assert_called_with(
+            skip_catchup=True
+        )
+
+    @patch("backend.developer.Console")
+    def test_create_application_modsync_failure(self, console_mock):
+        self.init()
+        self.module._Developer__stop_watch_service = Mock()
+        self.module._Developer__start_watch_service = Mock()
+        console_mock.return_value.command.side_effect = [
+            {"returncode": 0, "stdout": "ok", "stderr": ""},
+            {"returncode": 1, "stdout": ["syncing..."], "stderr": ["modsync failed"]},
+        ]
+
+        with self.assertRaises(CommandError) as cm:
+            self.module.create_application("test")
+        self.assertEqual(str(cm.exception), "modsync failed")
+        self.module._Developer__start_watch_service.assert_called_with(
+            skip_catchup=True
+        )
+
+    @patch("backend.developer.Console")
+    def test_start_watch_service_skip_catchup(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": "",
+            "stderr": "",
+        }
+
+        self.module._Developer__start_watch_service(skip_catchup=True)
+
+        console_mock.return_value.command.assert_called_with(
+            "/usr/local/bin/cleep-cli watchsvc start --skip-catchup", 60.0
         )
 
     @patch("backend.developer.Console")
@@ -396,6 +495,21 @@ class TestDeveloper(unittest.TestCase):
     def test_check_application(self):
         self.init()
         self.module._Developer__cli_check = Mock(return_value="result")
+        self.module.detect_breaking_changes = Mock(
+            return_value={
+                "errors": [],
+                "warnings": [],
+                "breaking_changes": False,
+            }
+        )
+        self.module._Developer__check_firmwares = Mock(
+            return_value={
+                "errors": [],
+                "warnings": [],
+                "files": [],
+                "count": 0,
+            }
+        )
 
         with patch("backend.developer.os.path.exists") as os_path_exists:
             os_path_exists.return_value = True
@@ -410,10 +524,22 @@ class TestDeveloper(unittest.TestCase):
                 "scripts": "result",
                 "tests": "result",
                 "changelog": "result",
-                "breaking_changes": "result",
+                "breaking_changes": {
+                    "errors": [],
+                    "warnings": [],
+                    "breaking_changes": False,
+                },
+                "firmwares": {
+                    "errors": [],
+                    "warnings": [],
+                    "files": [],
+                    "count": 0,
+                },
             },
         )
-        self.assertEqual(self.module._Developer__cli_check.call_count, 6)
+        self.assertEqual(self.module._Developer__cli_check.call_count, 5)
+        self.module.detect_breaking_changes.assert_called_once_with("dummy")
+        self.module._Developer__check_firmwares.assert_called_once_with("dummy")
 
     def test_check_application_invalid_params(self):
         self.init()
@@ -427,6 +553,89 @@ class TestDeveloper(unittest.TestCase):
         with self.assertRaises(MissingParameter) as cm:
             self.module.check_application("")
         self.assertEqual(str(cm.exception), 'Parameter "module_name" is missing')
+
+    def test_check_firmwares_missing_dir(self):
+        self.init()
+        with patch("backend.developer.os.path.isdir", return_value=False):
+            result = self.module._Developer__check_firmwares("dummy")
+        self.assertEqual(result["count"], 0)
+        self.assertEqual(result["errors"], [])
+
+    def test_check_firmwares_valid_sources(self):
+        self.init()
+        sources = [
+            {
+                "slug": "led_blink",
+                "source_dir": "/root/cleep-dev/modules/dummy/firmwares/led_blink",
+                "manifest_path": (
+                    "/root/cleep-dev/modules/dummy/firmwares/led_blink/firmware.manifest"
+                ),
+                "data": {"version": "1.2.0", "kind": "uf2"},
+            }
+        ]
+        scan_mock = Mock(return_value=sources)
+        readiness_mock = Mock(
+            return_value={
+                "uf2_ready": True,
+                "uf2_blocking": [],
+                "items": [
+                    {
+                        "slug": "led_blink",
+                        "kind": "uf2",
+                        "status": "fresh",
+                        "message": "ok",
+                        "version": "1.2.0",
+                    }
+                ],
+                "count": 1,
+            }
+        )
+        self.module._Developer__import_firmware_manifest = Mock(
+            return_value=(Exception, scan_mock, readiness_mock)
+        )
+
+        with patch("backend.developer.os.path.isdir", return_value=True):
+            result = self.module._Developer__check_firmwares("dummy")
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["errors"], [])
+        self.assertTrue(result["uf2_ready"])
+        self.assertEqual(result["files"][0]["slug"], "led_blink")
+        self.assertEqual(result["files"][0]["version"], "1.2.0")
+        self.assertEqual(result["files"][0]["kind"], "uf2")
+        scan_mock.assert_called_once_with("/root/cleep-dev/modules/dummy/firmwares")
+
+    def test_check_firmwares_manifest_error(self):
+        self.init()
+
+        class FirmwareManifestError(Exception):
+            pass
+
+        scan_mock = Mock(side_effect=FirmwareManifestError("bad author manifest"))
+        readiness_mock = Mock()
+        self.module._Developer__import_firmware_manifest = Mock(
+            return_value=(FirmwareManifestError, scan_mock, readiness_mock)
+        )
+
+        with patch("backend.developer.os.path.isdir", return_value=True):
+            result = self.module._Developer__check_firmwares("dummy")
+
+        self.assertEqual(result["count"], 0)
+        self.assertEqual(result["errors"], ["bad author manifest"])
+        self.assertFalse(result["uf2_ready"])
+
+    def test_check_firmwares_import_error(self):
+        self.init()
+        self.module._Developer__import_firmware_manifest = Mock(
+            side_effect=ImportError("missing")
+        )
+
+        with patch("backend.developer.os.path.isdir", return_value=True):
+            result = self.module._Developer__check_firmwares("dummy")
+
+        self.assertEqual(result["count"], 0)
+        self.assertTrue(any("firmware_manifest" in err for err in result["errors"]))
+        self.assertFalse(result["uf2_ready"])
 
     @patch("backend.developer.Console")
     def test_build_application(self, console_mock):
@@ -507,6 +716,44 @@ class TestDeveloper(unittest.TestCase):
 
         self.assertEqual(self.session.event_call_count("developer.tests.output"), 1)
         self.assertEqual(params["messages"], ["stdoutstderr"] * 10)
+
+    def test_tests_callback_filters_coverage_ctracer_noise(self):
+        self.init()
+        self.module._Developer__tests_task = Mock()
+
+        warn_line = (
+            "coverage/core.py:93: CoverageWarning: Couldn't import C tracer: "
+            "No module named 'coverage.tracer' (no-ctracer)"
+        )
+        src_line = (
+            '  warn(f"Couldn\'t import C tracer: {IMPORT_ERROR}", '
+            'slug="no-ctracer", once=True)'
+        )
+        self.module._Developer__tests_callback(warn_line, None)
+        self.module._Developer__tests_callback(src_line, None)
+        self.module._Developer__tests_callback("ok line", None)
+
+        self.assertEqual(self.module._Developer__tests_buffer, ["ok line"])
+        self.assertEqual(self.session.event_call_count("developer.tests.output"), 0)
+
+    @patch("backend.developer.Console")
+    def test_on_event_uninstall_tears_down_watch(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": "",
+            "stderr": "",
+        }
+
+        self.module.on_event(
+            {
+                "event": "update.module.uninstall",
+                "params": {"module": "developer", "status": 1},
+            }
+        )
+
+        calls = [c.args[0] for c in console_mock.return_value.command.call_args_list]
+        self.assertTrue(any("watchsvc uninstall" in c for c in calls))
 
     def test_tests_end_callback(self):
         self.init()

@@ -39,11 +39,14 @@ Finally a build application button is available to create ready to publish archi
 
 ### Remote development
 
-Please follow this [tutorial](https://github.com/CleepDevice/cleep-cli#watch-usage) to configure VSCode to enable remote development. You can use another EDI as long as it allows to push changes to another host (ftp, sftp...).
-Cleep-cli will check for changes on frontend or backend files and restart what is needed automatically.
+Preferred path: enable **Developer mode** in CleepDesktop (Preferences → Developer) and sync sources over SSH/rsync. On the device, developer disables static HTTP caching and `cleep-cli watch` syncs files, mints a fresh asset bust, then reloads the UI — so local edits never stick behind a browser cache.
 
-You can also connect with ssh to the device and directly develop on the device. See [here](https://github.com/CleepDevice/cleep-cli#local-developments) for more informations.
+You can also push from any editor/tool that can rsync/SFTP to the device, or develop directly on the device over SSH. See [cleep-cli watch usage](https://github.com/CleepDevice/cleep-cli#watch-usage) and [local developments](https://github.com/CleepDevice/cleep-cli#local-developments).
+
+### Pico firmwares
+
+Optional `firmwares/` packages (zip + `.manifest`) are validated by Analyze and included in the Build archive. After install/update on a device, CleepDesktop can flash them via **Flash Pico**. See the [Raspberry Pi Pico wiki page](https://github.com/CleepDevice/cleep/wiki/Raspberry-pi-Pico) (draft source: `docs/wiki-raspberry-pi-pico.md`).
 
 ## How it works
 
-Open developer config page clicking on open button in developer app tile. Create an app from developer helpers tab. Then select the app you want to analyze.
+Open the developer config page from the app tile. Use the **Develop**, **Quality**, and **Release** tabs: create/select an app, run tests and docs checks, then Analyze and Build.

@@ -1,3 +1,76 @@
+/*
+ * Wizard dialog: sized for the Name step (densest form) without the old 70vh
+ * empty pane. cl-fill keeps a stable height across tabs; scroll if Build grows.
+ */
+md-dialog.developer-create-wizard {
+    display: flex;
+    flex-direction: column;
+    max-width: 780px;
+    width: 92vw;
+    height: 600px;
+    max-height: 85vh;
+}
+
+md-dialog.developer-create-wizard > form {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+    overflow: hidden;
+}
+
+md-dialog.developer-create-wizard .developer-create-wizard-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none !important;
+    overflow: hidden;
+    padding: 0 !important;
+}
+
+md-dialog.developer-create-wizard config-tabs,
+md-dialog.developer-create-wizard .config-tabs {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+    margin: 0;
+}
+
+/* Material defaults 16px left / 8px right — keep equal inset for Cancel / Next. */
+md-dialog.developer-create-wizard md-dialog-actions {
+    flex: none;
+    padding-left: 16px;
+    padding-right: 16px;
+}
+
+md-dialog.developer-create-wizard md-dialog-actions .md-button {
+    margin: 8px 0;
+}
+
+/* Space adjacent Back / Next (and Create) on the right side. */
+md-dialog.developer-create-wizard md-dialog-actions .md-button + .md-button {
+    margin-left: 8px;
+}
+
+/* Keep progress slot height stable when swapping idle/indeterminate bars. */
+md-dialog.developer-create-wizard .developer-create-progress {
+    min-height: 72px;
+}
+
+/* Freeze viewer size in the page; scroll happens inside the component. */
+config-text-viewer {
+    height: 360px;
+    margin-bottom: 16px;
+}
+
+config-text-viewer.developer-docs-viewer,
+config-text-viewer.developer-breaking-viewer,
+config-text-viewer.developer-tests-viewer {
+    height: 520px;
+}
+
 .pre-output {
     background-color: #eceff1;
     padding: 15px;
@@ -6,46 +79,220 @@
     overflow-wrap: break-word;
 }
 
-.pre-output > h1 {
-    margin-top: 0px !important;
-    margin-bottom: 0px !important;
-}
-
+.pre-output > h1,
 .pre-output > h2 {
-    margin-top: 0px !important;
-    margin-bottom: 0px !important;
+    margin-top: 0 !important;
+    margin-bottom: 0 !important;
 }
 
-.pre-output > ul {
-    margin-top: 0px !important;
-    margin-bottom: 0px !important;
-}
-
+.pre-output > ul,
 .pre-output > li {
-    margin-top: 0px !important;
-    margin-bottom: 0px !important;
+    margin-top: 0 !important;
+    margin-bottom: 0 !important;
 }
 
-ul.doc-errors {
-    background-color: #FAA0A0;
-    border-radius: 5px;
+/* Documentation check report (HTML in config-text-viewer) */
+.doc-report {
+    padding: 12px 14px 16px;
+    font-size: 13px;
+    line-height: 1.45;
+    color: #263238;
 }
 
-ul.doc-warns {
-    background-color: #FAC898;
-    border-radius: 5px;
+.doc-report-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    margin-bottom: 12px;
+    padding: 8px 12px;
+    background: #fff;
+    border: 1px solid #cfd8dc;
+    border-radius: 4px;
+    font-weight: 500;
 }
 
-li.doc-function {
-    list-style-type: none;
+.doc-summary-error {
+    color: #b71c1c;
 }
 
-li.doc-function > span:first-child {
-    font-weight: bold;
-    text-decoration: underline;
-    font-size: large;
+.doc-summary-warn {
+    color: #e65100;
 }
 
-li.doc-red {
-    color: red !important;
+.doc-cmd {
+    margin: 0 0 12px;
+    padding: 12px 14px;
+    background: #fff;
+    border: 1px solid #cfd8dc;
+    border-left: 3px solid #90a4ae;
+    border-radius: 4px;
+}
+
+.doc-cmd-ok {
+    border-left-color: #43a047;
+}
+
+.doc-cmd-warn {
+    border-left-color: #fb8c00;
+}
+
+.doc-cmd-error {
+    border-left-color: #e53935;
+}
+
+.doc-cmd-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 6px;
+}
+
+.doc-cmd-name {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 14px;
+    font-weight: 600;
+    color: #1565c0;
+}
+
+.doc-badge {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+}
+
+.doc-badge-ok {
+    background: #e8f5e9;
+    color: #2e7d32;
+}
+
+.doc-badge-warn {
+    background: #fff3e0;
+    color: #ef6c00;
+}
+
+.doc-badge-error {
+    background: #ffebee;
+    color: #c62828;
+}
+
+.doc-cmd-short {
+    margin: 0 0 4px;
+    font-weight: 500;
+}
+
+.doc-cmd-long {
+    margin: 0 0 8px;
+    color: #546e7a;
+    white-space: pre-wrap;
+}
+
+.doc-section {
+    margin-top: 10px;
+}
+
+.doc-section-label {
+    margin-bottom: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #607d8b;
+}
+
+.doc-param {
+    margin: 0 0 8px;
+    padding: 8px 10px;
+    background: #f7f9fa;
+    border-radius: 3px;
+}
+
+.doc-param:last-child {
+    margin-bottom: 0;
+}
+
+.doc-param-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    margin-bottom: 2px;
+}
+
+.doc-param-head > code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-weight: 600;
+}
+
+.doc-param-desc {
+    margin: 2px 0 0;
+    color: #455a64;
+}
+
+.doc-type {
+    display: inline-block;
+    padding: 0 6px;
+    border-radius: 3px;
+    background: #e3f2fd;
+    color: #1565c0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+}
+
+.doc-pill {
+    display: inline-block;
+    padding: 0 6px;
+    border-radius: 3px;
+    background: #eceff1;
+    color: #546e7a;
+    font-size: 11px;
+}
+
+.doc-formats {
+    margin-top: 6px;
+}
+
+.doc-format {
+    display: block;
+    padding: 6px 8px;
+    margin: 0 0 4px;
+    overflow-x: auto;
+    border-radius: 3px;
+    background: #263238;
+    color: #eceff1;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.doc-alerts {
+    margin-top: 8px;
+}
+
+.doc-alert {
+    margin: 0 0 6px;
+    padding: 8px 10px;
+    border-radius: 3px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.doc-alert:last-child {
+    margin-bottom: 0;
+}
+
+.doc-alert-error {
+    background: #ffebee;
+    border-left: 3px solid #e53935;
+    color: #b71c1c;
+}
+
+.doc-alert-warn {
+    background: #fff8e1;
+    border-left: 3px solid #fb8c00;
+    color: #e65100;
 }
