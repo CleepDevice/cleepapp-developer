@@ -57,6 +57,13 @@ function() {
         self.emptyList = [];
         self.viewerText = 'modtests: ok\ncoverage: 72%\nready to package';
         self.progressTimer = null;
+        self.pickerValue = '';
+        self.pickerSamples = [
+            'hello_cleep · v0.1.3 · christmastree',
+            'hello_cleep_mpy · v0.1.1 · christmastree',
+            'demo_fw · v1.0.0 · demo',
+        ];
+        self.pickerSampleIndex = 0;
 
         function actionClick(label) {
             return function() {
@@ -268,6 +275,20 @@ function() {
 '    cl-click="$ctrl.onFile(file)"\n' +
 '></config-file>',
             },
+            'config-picker': {
+                description: 'Selection row: left description, right value text + icon button. cl-click must return a string (or Promise of string) that fills the value. Cancel / reject leaves it unchanged. Optional cl-value syncs when selection changes outside the button. cl-btn-style: primary | accent | none.',
+                bindings: 'cl-title, cl-subtitle, cl-icon, cl-value (<), cl-placeholder, cl-btn-icon, cl-btn-style (primary|accent|none), cl-btn-tooltip, cl-click (& returns string), cl-disabled, cl-meta',
+                example:
+'<config-picker\n' +
+'    cl-title="Firmware"\n' +
+'    cl-icon="chip"\n' +
+'    cl-value="$ctrl.firmwareLabel"\n' +
+'    cl-placeholder="No firmware selected"\n' +
+'    cl-btn-icon="feature-search-outline"\n' +
+'    cl-btn-style="primary"\n' +
+'    cl-click="$ctrl.pickFirmware()"\n' +
+'></config-picker>',
+            },
             'config-list': {
                 description: 'List of items with optional selection and per-item action buttons.',
                 bindings: 'cl-items, cl-selectable, cl-on-select, cl-empty, cl-empty-icon',
@@ -397,6 +418,17 @@ function() {
 '    cl-text="{{ $ctrl.output }}"\n' +
 '></config-text-viewer>',
             },
+            'config-console': {
+                description: 'Terminal-style console (dark, compact mono). Built-in toolbar: follow, top, bottom, download. Right-click for Copy selection / Copy all. Set a height on the host.',
+                bindings: 'cl-title, cl-text, cl-empty, cl-filename, cl-follow',
+                example:
+'<config-console\n' +
+'    cl-title="Build log"\n' +
+'    cl-text="{{ $ctrl.output }}"\n' +
+'    cl-filename="build.log"\n' +
+'    cl-follow="true"\n' +
+'></config-console>',
+            },
             'config-time': {
                 description: 'Time picker bound to a Date object.',
                 bindings: 'cl-model (= Date), cl-show-seconds, cl-show-milliseconds, cl-title, cl-icon, cl-click, cl-disabled, cl-meta',
@@ -466,6 +498,18 @@ function() {
         self.onAction = function(label) {
             toast.info((label || 'Action') + ' clicked');
             console.log('components showcase action', label);
+        };
+
+        self.onPickFirmware = function() {
+            const label = self.pickerSamples[self.pickerSampleIndex % self.pickerSamples.length];
+            self.pickerSampleIndex += 1;
+            self.pickerValue = label;
+            toast.info('Picked ' + label);
+            return label;
+        };
+
+        self.onPickDevice = function() {
+            return 'Pico (BOOTSEL) · RPI-RP2';
         };
 
         self.onClick = function(value, meta) {

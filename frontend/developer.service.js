@@ -15,26 +15,48 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
     self.syncInProgress = false;
     self.testsRunning = false;
     self.testsLastResult = null;
+    self.checkProgress = {
+        step: null,
+        label: '',
+        index: 0,
+        total: 0,
+        percent: 0,
+    };
+    self.picoProgress = {
+        step: null,
+        label: '',
+        index: 0,
+        total: 0,
+        percent: 0,
+        done: false,
+    };
+
+    /** Cap streamed console lines so Angular digests stay responsive. */
+    self.FIRMWARE_OUTPUT_MAX_LINES = 400;
 
     /**
      * Append event messages without string-as-array corruption.
      */
-    self.__appendMessages = function(target, messages) {
+    self.__appendMessages = function(target, messages, maxLines) {
         if (messages == null) {
             return;
         }
         if (Array.isArray(messages)) {
             Array.prototype.push.apply(target, messages);
-            return;
+        } else {
+            target.push(String(messages));
         }
-        target.push(String(messages));
+        if (maxLines && target.length > maxLines) {
+            target.splice(0, target.length - maxLines);
+        }
     };
 
     /**
      * Check application
      */
     self.checkApplication = function(moduleName) {
-        return rpcService.sendCommand('check_application', 'developer', {'module_name':moduleName}, 30);
+        // Sequential CLI checks + firmwares; allow headroom beyond per-step timeouts.
+        return rpcService.sendCommand('check_application', 'developer', {'module_name':moduleName}, 90);
     };
 
     /**
@@ -49,6 +71,16 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
      */
     self.downloadApplication = function() {
         return rpcService.download('download_application', 'developer');
+    };
+
+    /**
+     * Ask CleepDesktop to open the market publish flow
+     */
+    self.publishApplication = function(moduleName, version) {
+        return rpcService.sendCommand('publish_application', 'developer', {
+            module_name: moduleName,
+            version: version || '',
+        }, 15);
     };
 
     /**
@@ -76,7 +108,11 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
             'base_class': options.baseClass || 'CleepModule',
             'category': options.category || 'APPLICATION',
             'tags': options.tags || [],
-            'with_firmware': !!options.withFirmware,
+            'deps': options.deps || [],
+            'description': options.description || '',
+            'long_description': options.longDescription || '',
+            'url': options.url || '',
+            'firmware': options.firmware || null,
         }, 60);
     };
 
@@ -523,7 +559,44 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
      * Catch firmware / Pico SDK console events
      */
     $rootScope.$on('developer.firmware.output', function(event, uuid, params) {
-        self.__appendMessages(self.firmwareOutput, params && params.messages);
+        self.__appendMessages(
+            self.firmwareOutput,
+            params && params.messages,
+            self.FIRMWARE_OUTPUT_MAX_LINES
+        );
+    });
+
+    /**
+     * Catch Analyze (check_application) step progress
+     */
+    $rootScope.$on('developer.check.progress', function(event, uuid, params) {
+        if (!params) {
+            return;
+        }
+        self.checkProgress = {
+            step: params.step || null,
+            label: params.label || '',
+            index: params.index || 0,
+            total: params.total || 0,
+            percent: typeof params.percent === 'number' ? params.percent : 0,
+        };
+    });
+
+    /**
+     * Catch Pico SDK install/update step progress
+     */
+    $rootScope.$on('developer.pico.progress', function(event, uuid, params) {
+        if (!params) {
+            return;
+        }
+        self.picoProgress = {
+            step: params.step || null,
+            label: params.label || '',
+            index: params.index || 0,
+            total: params.total || 0,
+            percent: typeof params.percent === 'number' ? params.percent : 0,
+            done: !!params.done,
+        };
     });
 
     self.picoSdkInfo = function() {
@@ -532,11 +605,27 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
 
     self.picoSdkInstall = function() {
         self.firmwareOutput.splice(0, self.firmwareOutput.length);
+        self.picoProgress = {
+            step: 'starting',
+            label: 'Starting Pico SDK install…',
+            index: 0,
+            total: 4,
+            percent: 0,
+            done: false,
+        };
         return rpcService.sendCommand('pico_sdk_install', 'developer', {});
     };
 
     self.picoSdkUpdate = function() {
         self.firmwareOutput.splice(0, self.firmwareOutput.length);
+        self.picoProgress = {
+            step: 'starting',
+            label: 'Starting Pico SDK update…',
+            index: 0,
+            total: 4,
+            percent: 0,
+            done: false,
+        };
         return rpcService.sendCommand('pico_sdk_update', 'developer', {});
     };
 
@@ -560,6 +649,15 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
             params.firmware = firmware;
         }
         return rpcService.sendCommand('pico_firmware_build', 'developer', params);
+    };
+
+    self.picoFirmwareFlash = function(moduleName, firmware) {
+        return rpcService.sendCommand(
+            'pico_firmware_flash',
+            'developer',
+            {'module_name': moduleName, 'firmware': firmware},
+            60
+        );
     };
 }]);
 

@@ -3,24 +3,14 @@
 }
 
 /*
- * Let the page (ng-view / body) own vertical scroll. Material md-tabs defaults to
- * overflow:hidden + absolute content wrappers, which clip tall catalogs.
+ * Do not force md-tab-content to position:static — that pulls leaving panels back
+ * into document flow (offset jump) and kills the horizontal slide animation.
+ * md-dynamic-height (see components.html) matches config-tabs on the developer page.
+ *
+ * layout-fill viewers need an explicit box or dynamic-height under-measures and
+ * md-tabs overflow:hidden clips the rest of the Config catalog.
  */
-.components-showcase > md-tabs,
-.components-showcase md-tabs {
-    overflow: visible;
-}
-
-.components-showcase md-tabs-content-wrapper,
-.components-showcase md-tab-content,
-.components-showcase md-tab-content > div {
-    position: static !important;
-    top: auto !important;
-    height: auto !important;
-    overflow: visible !important;
-}
-
-/* layout-fill viewers need an explicit box or they break parent height */
+.components-showcase config-console,
 .components-showcase config-text-viewer,
 .components-showcase config-html-viewer {
     display: block;
@@ -73,7 +63,8 @@
 .components-showcase config-file,
 .components-showcase config-section,
 .components-showcase config-table,
-.components-showcase config-text-viewer {
+.components-showcase config-text-viewer,
+.components-showcase config-console {
     display: block;
 }
 

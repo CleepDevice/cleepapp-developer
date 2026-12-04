@@ -7,15 +7,6 @@
         cl-note="Using <strong>CleepDesktop</strong> is strongly recommended for a better development experience: automatic sync of your local sources, live log follow-up, smoother cache handling, and more. Enable developer mode under Preferences → Developer."
     ></config-note>
 
-    <config-button
-        cl-title="Create a new empty application"
-        cl-subtitle="Guided wizard: name, base class, optional Pico firmware"
-        cl-btn-label="Create"
-        cl-btn-icon="plus"
-        cl-disabled="$ctrl.loading"
-        cl-click="$ctrl.openCreateWizard()"
-    ></config-button>
-
     <config-select
         cl-title="Application under development"
         cl-subtitle="Debug mode is turned on for the selected app. Clear the selection to disable development."
@@ -30,90 +21,167 @@
 
     <config-tabs cl-selected="$ctrl.selectedTab">
 
-        <config-tab cl-id="firmware" cl-label="Firmware" cl-icon="chip">
+        <config-tab cl-id="release" cl-label="Release" cl-icon="package-variant-closed">
             <config-note
                 ng-if="!$ctrl.config.moduleInDev"
                 cl-type="warning"
                 cl-icon="alert"
-                cl-note="Select an application above to manage Pico firmwares."
+                cl-note="Select an application above to analyze and build."
             ></config-note>
 
-            <config-section cl-title="Pico SDK" cl-icon="package-variant"></config-section>
-            <config-comment
-                cl-title="SDK status"
-                cl-comment="$ctrl.picoSdkSummary || 'Click Refresh to load SDK status'"
-            ></config-comment>
             <config-button
-                cl-title="Refresh SDK status"
-                cl-btn-label="Refresh"
-                cl-btn-icon="refresh"
-                cl-disabled="$ctrl.loading"
-                cl-click="$ctrl.refreshPicoSdk()"
-            ></config-button>
-            <config-button
-                cl-title="Install Pico SDK"
-                cl-subtitle="Installs apt toolchain if needed and clones the SDK"
-                cl-btn-label="Install"
-                cl-btn-icon="download"
-                cl-disabled="$ctrl.loading || $ctrl.picoSdk.installed"
-                cl-click="$ctrl.installPicoSdk()"
-            ></config-button>
-            <config-button
-                cl-title="Update Pico SDK"
-                cl-btn-label="Update"
-                cl-btn-icon="update"
-                cl-disabled="$ctrl.loading || !$ctrl.picoSdk.installed"
-                cl-click="$ctrl.updatePicoSdk()"
-            ></config-button>
-            <config-button
-                cl-title="Uninstall Pico SDK"
-                cl-subtitle="Removes the SDK tree (keeps apt packages)"
-                cl-btn-label="Uninstall"
-                cl-btn-icon="delete"
-                cl-disabled="$ctrl.loading || !$ctrl.picoSdk.installed"
-                cl-click="$ctrl.uninstallPicoSdk()"
-            ></config-button>
-
-            <config-section cl-title="UF2 firmwares" cl-icon="memory"></config-section>
-            <config-button
-                cl-title="Refresh firmware status"
-                cl-subtitle="Shows which uf2 firmwares are built / stale"
-                cl-btn-label="Refresh"
-                cl-btn-icon="refresh"
+                cl-title="Analyze application"
+                cl-subtitle="Backend, frontend, scripts, tests, changelog, breaking changes and firmwares"
+                cl-btn-label="Analyze app"
+                cl-btn-icon="cogs"
                 cl-disabled="$ctrl.loading || !$ctrl.config.moduleInDev"
-                cl-click="$ctrl.refreshPicoFirmwareStatus()"
-            ></config-button>
-            <config-list
-                ng-if="$ctrl.picoFirmwareItems.length"
-                cl-items="$ctrl.picoFirmwareLabels"
-                cl-empty=""
-            ></config-list>
-            <config-note
-                ng-if="$ctrl.picoFirmwareStatus && $ctrl.picoFirmwareStatus.count === 0"
-                cl-type="note"
-                cl-icon="chip"
-                cl-note="No firmwares/ sources for this app (optional)."
-            ></config-note>
-            <config-note
-                ng-if="$ctrl.picoFirmwareStatus && !$ctrl.picoFirmwareStatus.uf2_ready"
-                cl-type="warning"
-                cl-icon="alert"
-                cl-note="Build UF2 firmwares here before packaging on the Release tab."
-            ></config-note>
-            <config-button
-                cl-title="Build all UF2 firmwares"
-                cl-subtitle="Compiles C/C++ sources into firmwares/&lt;slug&gt;/.build/payload.uf2"
-                cl-btn-label="Build firmwares"
-                cl-btn-icon="hammer"
-                cl-disabled="$ctrl.loading || !$ctrl.config.moduleInDev || !$ctrl.picoSdk.installed"
-                cl-click="$ctrl.buildPicoFirmwares()"
+                cl-click="$ctrl.analyzeApplication()"
             ></config-button>
 
-            <config-text-viewer
-                cl-title="Console"
-                cl-text="{{ $ctrl.firmwareOutput }}"
-                cl-empty="No output"
-            ></config-text-viewer>
+            <div ng-if="$ctrl.analyzing" class="developer-analyze-progress">
+                <config-progress
+                    cl-title="{{ $ctrl.analyzeProgressLabel || 'Analyzing application…' }}"
+                    cl-icon="cogs"
+                    cl-model="$ctrl.analyzeProgress"
+                    cl-show-percent="true"
+                ></config-progress>
+            </div>
+
+            <config-note
+                ng-if="$ctrl.analyzeError"
+                cl-type="error"
+                cl-icon="alert-circle"
+                cl-note="<b>Analysis failed:</b><br>{{ $ctrl.analyzeError }}"
+            ></config-note>
+
+            <div ng-if="$ctrl.checkData" layout="column">
+                <config-note
+                    cl-type="{{ $ctrl.analyzeSummaryType() }}"
+                    cl-icon="{{ $ctrl.analyzeSummaryIcon() }}"
+                    cl-note="{{ $ctrl.analyzeSummaryNote() }}"
+                ></config-note>
+
+                <div ng-if="$ctrl.checkData.backend.errors.length">
+                    <config-section cl-title="Backend errors" cl-icon="code-tags"></config-section>
+                    <config-list cl-items="$ctrl.checkData.backend.errors" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.frontend.errors.length">
+                    <config-section cl-title="Frontend errors" cl-icon="application-brackets"></config-section>
+                    <config-list cl-items="$ctrl.checkData.frontend.errors" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.scripts.errors.length">
+                    <config-section cl-title="Scripts errors" cl-icon="script-text-outline"></config-section>
+                    <config-list cl-items="$ctrl.checkData.scripts.errors" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.tests.errors.length">
+                    <config-section cl-title="Tests errors" cl-icon="test-tube"></config-section>
+                    <config-list cl-items="$ctrl.checkData.tests.errors" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.changelog.errors.length">
+                    <config-section cl-title="Changelog errors" cl-icon="file-document-outline"></config-section>
+                    <config-list cl-items="$ctrl.checkData.changelog.errors" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.breaking_changes.errors.length">
+                    <config-section cl-title="Breaking changes errors" cl-icon="alert-octagon"></config-section>
+                    <config-list cl-items="$ctrl.checkData.breaking_changes.errors" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.firmwares.errors.length">
+                    <config-section cl-title="Firmwares errors" cl-icon="chip"></config-section>
+                    <config-list cl-items="$ctrl.checkData.firmwares.errors" cl-empty=""></config-list>
+                </div>
+
+                <div ng-if="$ctrl.checkData.backend.warnings.length">
+                    <config-section cl-title="Backend warnings" cl-icon="code-tags"></config-section>
+                    <config-list cl-items="$ctrl.checkData.backend.warnings" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.frontend.warnings.length">
+                    <config-section cl-title="Frontend warnings" cl-icon="application-brackets"></config-section>
+                    <config-list cl-items="$ctrl.checkData.frontend.warnings" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.scripts.warnings.length">
+                    <config-section cl-title="Scripts warnings" cl-icon="script-text-outline"></config-section>
+                    <config-list cl-items="$ctrl.checkData.scripts.warnings" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.tests.warnings.length">
+                    <config-section cl-title="Tests warnings" cl-icon="test-tube"></config-section>
+                    <config-list cl-items="$ctrl.checkData.tests.warnings" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.changelog.warnings.length">
+                    <config-section cl-title="Changelog warnings" cl-icon="file-document-outline"></config-section>
+                    <config-list cl-items="$ctrl.checkData.changelog.warnings" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.breaking_changes.warnings.length">
+                    <config-section cl-title="Breaking changes warnings" cl-icon="alert-octagon"></config-section>
+                    <config-list cl-items="$ctrl.checkData.breaking_changes.warnings" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.firmwares.warnings.length">
+                    <config-section cl-title="Firmwares warnings" cl-icon="chip"></config-section>
+                    <config-list cl-items="$ctrl.checkData.firmwares.warnings" cl-empty=""></config-list>
+                </div>
+
+                <config-section cl-title="Release summary" cl-icon="information"></config-section>
+                <config-button
+                    ng-if="$ctrl.checkData.frontend.icon"
+                    cl-title="Application icon"
+                    cl-btn-icon="{{ $ctrl.checkData.frontend.icon }}"
+                    cl-btn-style=""
+                ></config-button>
+                <config-comment
+                    cl-title="Label"
+                    cl-comment="$ctrl.checkData.backend.metadata.label || '—'"
+                ></config-comment>
+                <config-comment
+                    cl-title="Author"
+                    cl-comment="$ctrl.checkData.backend.metadata.author || '—'"
+                ></config-comment>
+                <config-comment
+                    cl-title="Version"
+                    cl-comment="$ctrl.checkData.backend.metadata.version"
+                ></config-comment>
+                <config-comment
+                    cl-title="Changelog"
+                    cl-mode="markdown"
+                    cl-comment="$ctrl.checkData.changelog.changelog"
+                ></config-comment>
+                <config-comment
+                    cl-title="Firmwares"
+                    cl-icon="chip"
+                    cl-comment="$ctrl.firmwaresFoundLabel()"
+                ></config-comment>
+
+                <config-section cl-title="Build" cl-icon="cog"></config-section>
+                <config-note
+                    ng-if="$ctrl.isBuildBlocked()"
+                    cl-type="error"
+                    cl-icon="alert-circle"
+                    cl-note="{{ $ctrl.buildBlockedNote() }}"
+                ></config-note>
+                <config-button
+                    cl-title="Build application package"
+                    cl-subtitle="Creates the installable archive on the device"
+                    cl-btn-label="Build"
+                    cl-btn-icon="cog"
+                    cl-disabled="$ctrl.isBuildBlocked() || $ctrl.loading"
+                    cl-click="$ctrl.buildApplication()"
+                ></config-button>
+                <config-button
+                    cl-title="Download application package"
+                    cl-subtitle="{{ $ctrl.packageBuilt ? 'Allow popups so the archive can download' : 'Build the application first' }}"
+                    cl-btn-label="Download"
+                    cl-btn-icon="download"
+                    cl-disabled="!$ctrl.packageBuilt || $ctrl.loading"
+                    cl-click="$ctrl.downloadApplication()"
+                ></config-button>
+                <config-button
+                    ng-if="$ctrl.embeddedInDesktop"
+                    cl-title="Publish application"
+                    cl-subtitle="Offer this build to CleepDesktop for market publish"
+                    cl-btn-label="Publish"
+                    cl-btn-icon="upload"
+                    cl-disabled="!$ctrl.packageBuilt || $ctrl.loading"
+                    cl-click="$ctrl.publishApplication()"
+                ></config-button>
+            </div>
         </config-tab>
 
         <config-tab cl-id="tests" cl-label="Tests" cl-icon="test-tube">
@@ -144,12 +212,14 @@
                 cl-btn-icon="gauge"
                 cl-btn-label="Show coverage"
             ></config-button>
-            <config-text-viewer
-                class="developer-tests-viewer"
-                cl-title="Tests output"
+            <config-console
+                class="developer-tests-console"
+                cl-title="Console"
                 cl-text="{{ $ctrl.testsOutput }}"
                 cl-empty="No output"
-            ></config-text-viewer>
+                cl-filename="developer-tests.log"
+                cl-follow="true"
+            ></config-console>
         </config-tab>
 
         <config-tab cl-id="documentation" cl-label="Documentation" cl-icon="file-document-outline">
@@ -233,125 +303,84 @@
             ></config-text-viewer>
         </config-tab>
 
-        <config-tab cl-id="release" cl-label="Release" cl-icon="package-variant-closed">
+        <config-tab cl-id="firmware" cl-label="Firmware" cl-icon="chip">
             <config-note
-                ng-if="!$ctrl.config.moduleInDev"
-                cl-type="warning"
-                cl-icon="alert"
-                cl-note="Select an application above to analyze and build."
+                ng-if="$ctrl.picoFirmwareBanner"
+                cl-type="{{ $ctrl.picoFirmwareBanner.type }}"
+                cl-icon="{{ $ctrl.picoFirmwareBanner.icon }}"
+                cl-note="{{ $ctrl.picoFirmwareBanner.text }}"
             ></config-note>
 
+            <config-section cl-title="Firmwares" cl-icon="memory"></config-section>
             <config-button
-                cl-title="Analyze application"
-                cl-subtitle="Backend, frontend, scripts, tests, changelog, breaking changes and firmwares"
-                cl-btn-label="Analyze app"
-                cl-btn-icon="cogs"
-                cl-disabled="$ctrl.loading || !$ctrl.config.moduleInDev"
-                cl-click="$ctrl.analyzeApplication()"
+                cl-title="Refresh firmware status"
+                cl-subtitle="Lists firmwares under firmwares/ and their build status"
+                cl-btn-label="Refresh"
+                cl-btn-icon="refresh"
+                cl-disabled="$ctrl.loading || $ctrl.picoFirmwareBusy || !$ctrl.config.moduleInDev"
+                cl-click="$ctrl.refreshPicoFirmwareStatus()"
             ></config-button>
-
+            <config-buttons
+                ng-repeat="fw in $ctrl.picoFirmwareItems"
+                cl-title="{{ fw.title }}"
+                cl-subtitle="{{ fw.statusLabel }}"
+                cl-icon="chip"
+                cl-limit="2"
+                cl-buttons="fw.buttons"
+            ></config-buttons>
             <config-note
-                ng-if="$ctrl.analyzeError"
-                cl-type="error"
-                cl-icon="alert-circle"
-                cl-note="<b>Analysis failed:</b><br>{{ $ctrl.analyzeError }}"
+                ng-if="$ctrl.picoFirmwareStatus && $ctrl.picoFirmwareStatus.count === 0"
+                cl-type="note"
+                cl-icon="chip"
+                cl-note="No firmwares/ sources for this app (optional)."
             ></config-note>
 
-            <div ng-if="$ctrl.checkData" layout="column">
-                <config-section cl-title="Analysis errors" cl-icon="alert-circle-outline"></config-section>
-                <config-list cl-items="$ctrl.checkData.backend.errors" cl-empty=""></config-list>
-                <config-list cl-items="$ctrl.checkData.frontend.errors" cl-empty=""></config-list>
-                <config-list cl-items="$ctrl.checkData.scripts.errors" cl-empty=""></config-list>
-                <config-list cl-items="$ctrl.checkData.tests.errors" cl-empty=""></config-list>
-                <config-list cl-items="$ctrl.checkData.breaking_changes.errors" cl-empty=""></config-list>
-                <config-list cl-items="$ctrl.checkData.firmwares.errors" cl-empty=""></config-list>
-                <config-list
-                    ng-if="$ctrl.checkData.errorsCount === 0"
-                    cl-items="[]"
-                    cl-empty="No error detected"
-                    cl-empty-icon="thumb-up"
-                ></config-list>
+            <config-section cl-title="Pico UF2 compilation tools" cl-icon="hammer-wrench"></config-section>
+            <config-comment
+                cl-title="Tools installation status"
+                cl-comment="$ctrl.picoSdkSummary || 'not installed'"
+            ></config-comment>
+            <config-button
+                cl-title="Refresh tools status"
+                cl-btn-label="Refresh"
+                cl-btn-icon="refresh"
+                cl-disabled="$ctrl.loading || $ctrl.picoFirmwareBusy || $ctrl.picoSdkBusy"
+                cl-click="$ctrl.refreshPicoSdk()"
+            ></config-button>
+            <config-buttons
+                cl-title="Manage compilation tools"
+                cl-subtitle="Install/update to pinned {{ $ctrl.config.picoSdkVersion || '…' }} (apt packages kept on uninstall)"
+                cl-limit="3"
+                cl-buttons="$ctrl.picoSdkButtons"
+            ></config-buttons>
+            <config-progress
+                ng-if="$ctrl.picoSdkBusy || $ctrl.picoSdkProgress.percent > 0 || $ctrl.picoSdkProgress.step === 'failed'"
+                cl-title="{{ $ctrl.picoSdkProgressLabel }}"
+                cl-subtitle="{{ $ctrl.picoSdkProgress.total ? ('Step ' + $ctrl.picoSdkProgress.index + ' / ' + $ctrl.picoSdkProgress.total) : '' }}"
+                cl-icon="cog"
+                cl-infinite="false"
+                cl-model="$ctrl.picoSdkProgress.percent"
+                cl-style="{{ $ctrl.picoSdkProgress.step === 'failed' ? 'md-warn' : 'md-primary' }}"
+            ></config-progress>
 
-                <config-section cl-title="Analysis warnings" cl-icon="alert-outline"></config-section>
-                <config-list cl-items="$ctrl.checkData.backend.warnings" cl-empty=""></config-list>
-                <config-list cl-items="$ctrl.checkData.frontend.warnings" cl-empty=""></config-list>
-                <config-list cl-items="$ctrl.checkData.scripts.warnings" cl-empty=""></config-list>
-                <config-list cl-items="$ctrl.checkData.tests.warnings" cl-empty=""></config-list>
-                <config-list cl-items="$ctrl.checkData.breaking_changes.warnings" cl-empty=""></config-list>
-                <config-list cl-items="$ctrl.checkData.firmwares.warnings" cl-empty=""></config-list>
-                <config-list
-                    ng-if="$ctrl.checkData.warningsCount === 0"
-                    cl-items="[]"
-                    cl-empty="No warning detected"
-                    cl-empty-icon="thumb-up"
-                ></config-list>
-
-                <config-section cl-title="Release summary" cl-icon="information"></config-section>
-                <config-button
-                    ng-if="$ctrl.checkData.frontend.icon"
-                    cl-title="Application icon"
-                    cl-btn-icon="{{ $ctrl.checkData.frontend.icon }}"
-                    cl-btn-style=""
-                ></config-button>
-                <config-comment
-                    cl-title="Label"
-                    cl-comment="$ctrl.checkData.backend.metadata.label || '—'"
-                ></config-comment>
-                <config-comment
-                    cl-title="Author"
-                    cl-comment="$ctrl.checkData.backend.metadata.author || '—'"
-                ></config-comment>
-                <config-comment
-                    cl-title="Version"
-                    cl-comment="$ctrl.checkData.backend.metadata.version"
-                ></config-comment>
-                <config-comment
-                    cl-title="Changelog"
-                    cl-mode="markdown"
-                    cl-comment="$ctrl.checkData.changelog.changelog"
-                ></config-comment>
-                <config-note
-                    ng-if="$ctrl.checkData.firmwares.count > 0"
-                    cl-type="success"
-                    cl-icon="chip"
-                    cl-note="{{ $ctrl.checkData.firmwares.count }} Pico firmware source folder(s). UF2 must be built in the Firmware tab before packaging; flash from CleepDesktop after install/update."
-                ></config-note>
-                <config-note
-                    ng-if="$ctrl.checkData.firmwares.count === 0"
-                    cl-type="note"
-                    cl-icon="chip"
-                    cl-note="No firmwares/ sources found (optional). Add one folder per firmware under firmwares/ (Firmware tab / wiki)."
-                ></config-note>
-
-                <config-section cl-title="Build" cl-icon="cog"></config-section>
-                <config-note
-                    ng-if="$ctrl.checkData.errorsCount > 0"
-                    cl-type="error"
-                    cl-note="Build disabled — please fix analysis errors"
-                ></config-note>
-                <config-note
-                    ng-if="$ctrl.checkData.errorsCount === 0 && !$ctrl.checkData.versionOk"
-                    cl-type="error"
-                    cl-note="Build disabled — app version must match the latest changelog entry (and not stay Unreleased)"
-                ></config-note>
-                <config-note
-                    ng-if="$ctrl.checkData.errorsCount === 0 && $ctrl.checkData.versionOk && !$ctrl.checkData.uf2Ready"
-                    cl-type="error"
-                    cl-note="Build disabled — UF2 firmwares must be built first (Firmware tab). {{ $ctrl.checkData.uf2BlockingText }}"
-                ></config-note>
-                <config-button
-                    cl-title="Build and download application package"
-                    cl-subtitle="Allow popups so the archive can download"
-                    cl-btn-label="Build app"
-                    cl-btn-icon="download"
-                    cl-disabled="$ctrl.checkData.errorsCount > 0 || !$ctrl.checkData.versionOk || !$ctrl.checkData.uf2Ready || $ctrl.loading"
-                    cl-click="$ctrl.buildApplication()"
-                ></config-button>
-            </div>
+            <config-console
+                class="developer-firmware-console"
+                cl-title="Console"
+                cl-text="{{ $ctrl.firmwareOutput }}"
+                cl-empty="No output"
+                cl-filename="developer-firmware.log"
+                cl-follow="true"
+            ></config-console>
         </config-tab>
-
-        <config-tab cl-id="guidelines" cl-label="Guidelines" cl-icon="book-open-page-variant">
-            <config-section cl-title="Application" cl-icon="application-outline"></config-section>
+        <config-tab cl-id="helpers" cl-label="Helpers" cl-icon="toolbox-outline">
+            <config-button
+                cl-title="Create a new empty application"
+                cl-subtitle="Guided wizard: base, usage, infos, optional companion firmware"
+                cl-btn-label="Create"
+                cl-btn-icon="plus"
+                cl-disabled="$ctrl.loading"
+                cl-click="$ctrl.openCreateWizard()"
+            ></config-button>
             <config-button
                 cl-title="Cleep logs"
                 cl-subtitle="See live Cleep logs in the developer page on CleepDesktop."
@@ -361,6 +390,20 @@
                 cl-disabled="$ctrl.loading"
                 cl-click="$ctrl.clearLogs()"
             ></config-button>
+            <config-button
+                cl-title="Sync core sources from Cleep repository"
+                cl-subtitle="Runs cleep-cli coreget (clone or pull + coresync). Overwrites local core sources under /root/cleep-dev and can desync the device from your workstation — use only when you intentionally want the official tree."
+                cl-btn-label="Sync core sources"
+                cl-btn-icon="cloud-download"
+                cl-btn-style="md-primary md-raised"
+                cl-disabled="$ctrl.loading"
+                cl-click="$ctrl.syncCoreSources()"
+            ></config-button>
+        </config-tab>
+
+        <config-tab cl-id="guidelines" cl-label="Guidelines" cl-icon="book-open-page-variant">
+
+            <config-section cl-title="Application" cl-icon="application-outline"></config-section>
             <config-button
                 cl-title="UI components showcase"
                 cl-subtitle="Preview Cleep config, UI and widget components"
@@ -418,19 +461,6 @@
                 cl-mode="html"
                 cl-comment="$ctrl.picoWikiUrl"
             ></config-comment>
-        </config-tab>
-
-        <config-tab cl-id="helpers" cl-label="Helpers" cl-icon="toolbox-outline">
-            <config-section cl-title="Core workspace" cl-icon="source-repository"></config-section>
-            <config-button
-                cl-title="Sync core sources from Cleep repository"
-                cl-subtitle="Runs cleep-cli coreget (clone or pull + coresync). Overwrites local core sources under /root/cleep-dev and can desync the device from your workstation — use only when you intentionally want the official tree."
-                cl-btn-label="Sync core sources"
-                cl-btn-icon="cloud-download"
-                cl-btn-style="md-primary md-raised"
-                cl-disabled="$ctrl.loading"
-                cl-click="$ctrl.syncCoreSources()"
-            ></config-button>
         </config-tab>
 
     </config-tabs>

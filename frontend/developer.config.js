@@ -1,6 +1,6 @@
 /**
  * Developer configuration component
- * Firmware / Tests / Documentation / Breaking / Release / Guidelines / Helpers
+ * Release / Tests / Documentation / Breaking / Firmware / Helpers / Guidelines
  */
 angular
 .module('Cleep')
@@ -11,18 +11,24 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
         var self = this;
         self.developerService = developerService;
         self.config = {
-            moduleInDev: null
+            moduleInDev: null,
+            picoSdkVersion: '',
         };
         self.selectedModule = null;
         self.modules = [];
         self.embeddedInDesktop = cleepService.isEmbeddedInDesktop();
         self.checkData = null;
-        self.selectedTab = 'firmware';
+        self.packageBuilt = false;
+        self.selectedTab = 'release';
         self.newApplicationName = '';
         self.loading = false;
+        self.analyzing = false;
+        self.analyzeProgress = 0;
+        self.analyzeProgressLabel = '';
         self.analyzeError = null;
         self.wizard = null;
-        self.WIZARD_TABS = ['name', 'type', 'firmware', 'build'];
+        self.wizardDepOptions = [];
+        self.WIZARD_TABS = ['base', 'usage', 'infos', 'companion', 'build'];
         self.wizardCategories = [
             {
                 id: 'APPLICATION',
@@ -105,6 +111,10 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
         self.wizardBaseClassOptions = self.wizardBaseClasses.map(function(item) {
             return { value: item.id, label: item.label };
         });
+        self.wizardFirmwareOptions = [
+            { value: 'uf2', label: 'UF2 (C/C++)' },
+            { value: 'micropython', label: 'MicroPython' },
+        ];
         self.remoteDevUrl = '<a href="https://github.com/CleepDevice/cleep-cli#watch-usage" target="_blank">Cleep-cli watch usage</a>';
         self.mdiUrl = '<a href="https://pictogrammers.com/library/mdi/" target="_blank">material-design-icons.com</a>';
         self.semverUrl = '<a href="https://semver.org/" target="_blank">semver.org</a>';
@@ -123,9 +133,25 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
         self.MIN_APPLICATION_NAME_LENGTH = 3;
         self.picoSdk = { installed: false };
         self.picoSdkSummary = '';
+        self.picoDiskNote = null;
+        // Single Firmware-tab banner (errors + warnings aggregated).
+        self.picoFirmwareBanner = null;
+        // Warn (orange) when free space is at or below this, even if still >= required.
+        self.PICO_DISK_WARN_BYTES = 2.4 * 1024 * 1024 * 1024;
+        self.picoSdkButtons = [];
+        self.picoSdkBusy = false;
+        self.picoSdkProgress = {
+            step: null,
+            label: '',
+            index: 0,
+            total: 0,
+            percent: 0,
+            done: false,
+        };
+        self.picoSdkProgressLabel = '';
         self.picoFirmwareStatus = null;
         self.picoFirmwareItems = [];
-        self.picoFirmwareLabels = [];
+        self.picoFirmwareBusy = false;
 
         self.$onInit = function() {
             cleepService.getModuleConfig('developer')
@@ -170,6 +196,10 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             if (config) {
                 self.config.moduleInDev = config.moduleindev;
                 self.selectedModule = config.moduleindev || '';
+                self.config.picoSdkVersion = config.picosdkversion || '';
+                // Restore last known SDK snapshot so Install/Update buttons
+                // are correct before any Refresh round-trip.
+                self.__setPicoSdk(config.picosdk || null);
             }
         };
 
@@ -190,6 +220,8 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                     self.setConfig(config);
                     self.checkData = null;
                     self.analyzeError = null;
+                    // Drop previous app's firmware rows; Refresh reloads for the new one.
+                    self.__applyPicoFirmwareStatus(null);
                     if (config.moduleindev) {
                         toast.success('App "' + self.selectedModule + '" selected for development');
                     } else {
@@ -205,11 +237,31 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             return section;
         };
 
+        /** Flatten CLI error/warning items (string or {code,msg}) for config-list. */
+        self.__displayItems = function(section) {
+            return self.__sectionList(section).map(function(item) {
+                if (item == null) {
+                    return '';
+                }
+                if (typeof item === 'string' || typeof item === 'number') {
+                    return String(item);
+                }
+                if (item.title) {
+                    return item;
+                }
+                if (item.msg) {
+                    return item.code ? (item.code + ': ' + item.msg) : String(item.msg);
+                }
+                return String(item);
+            });
+        };
+
         self.__errorsCount = function(data) {
             return self.__sectionList(data.backend && data.backend.errors).length
                 + self.__sectionList(data.frontend && data.frontend.errors).length
                 + self.__sectionList(data.tests && data.tests.errors).length
                 + self.__sectionList(data.scripts && data.scripts.errors).length
+                + self.__sectionList(data.changelog && data.changelog.errors).length
                 + self.__sectionList(data.breaking_changes && data.breaking_changes.errors).length
                 + self.__sectionList(data.firmwares && data.firmwares.errors).length;
         };
@@ -219,8 +271,126 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 + self.__sectionList(data.frontend && data.frontend.warnings).length
                 + self.__sectionList(data.tests && data.tests.warnings).length
                 + self.__sectionList(data.scripts && data.scripts.warnings).length
+                + self.__sectionList(data.changelog && data.changelog.warnings).length
                 + self.__sectionList(data.breaking_changes && data.breaking_changes.warnings).length
                 + self.__sectionList(data.firmwares && data.firmwares.warnings).length;
+        };
+
+        self.analyzeSummaryType = function() {
+            if (!self.checkData) {
+                return 'note';
+            }
+            if (self.checkData.errorsCount > 0) {
+                return 'error';
+            }
+            if (self.checkData.warningsCount > 0) {
+                return 'warning';
+            }
+            return 'success';
+        };
+
+        self.analyzeSummaryIcon = function() {
+            if (!self.checkData) {
+                return 'information';
+            }
+            if (self.checkData.errorsCount > 0) {
+                return 'alert-circle';
+            }
+            if (self.checkData.warningsCount > 0) {
+                return 'alert';
+            }
+            return 'check-circle';
+        };
+
+        self.analyzeSummaryNote = function() {
+            if (!self.checkData) {
+                return '';
+            }
+            const errors = self.checkData.errorsCount;
+            const warnings = self.checkData.warningsCount;
+            if (errors > 0) {
+                return '<b>Analysis failed:</b> '
+                    + errors + ' error' + (errors === 1 ? '' : 's')
+                    + (warnings ? (', ' + warnings + ' warning' + (warnings === 1 ? '' : 's')) : '')
+                    + '. See the sections below for where to fix them.';
+            }
+            if (warnings > 0) {
+                return '<b>Analysis passed with warnings:</b> '
+                    + warnings + ' warning' + (warnings === 1 ? '' : 's')
+                    + '. Review the sections below before building.';
+            }
+            return '<b>Analysis passed:</b> no errors or warnings.';
+        };
+
+        /** Release summary row: "N firmware(s) found". */
+        self.firmwaresFoundLabel = function() {
+            if (!self.checkData || !self.checkData.firmwares) {
+                return '—';
+            }
+            const n = self.checkData.firmwares.count || 0;
+            return n + ' firmware' + (n === 1 ? '' : 's') + ' found';
+        };
+
+        /** Ensure Unreleased / version mismatch always appear as Changelog errors. */
+        self.__ensureChangelogVersionErrors = function(data) {
+            const changelog = data.changelog || {};
+            const backendVersion = (data.backend && data.backend.metadata
+                && data.backend.metadata.version) || null;
+            const changelogVersion = changelog.version || null;
+            const errors = Array.isArray(changelog.errors) ? changelog.errors.slice() : [];
+            const pushUnique = function(message) {
+                if (errors.indexOf(message) === -1) {
+                    errors.push(message);
+                }
+            };
+
+            if (changelog.unreleased) {
+                pushUnique(
+                    'Changelog top section is still Unreleased — publish a versioned '
+                    + 'entry before build'
+                );
+            }
+            if (!changelogVersion) {
+                pushUnique(
+                    'Could not read a version from the changelog top section '
+                    + '(expected keep-a-changelog ## [x.y.z])'
+                );
+            } else if (!backendVersion) {
+                pushUnique('Could not read MODULE_VERSION from the backend check');
+            } else if (changelogVersion !== backendVersion) {
+                pushUnique(
+                    'Changelog version "' + changelogVersion
+                    + '" does not match MODULE_VERSION "' + backendVersion + '"'
+                );
+            }
+
+            changelog.errors = errors;
+            data.changelog = changelog;
+        };
+
+        self.isBuildBlocked = function() {
+            if (!self.checkData) {
+                return true;
+            }
+            return self.checkData.errorsCount > 0
+                || !self.checkData.versionOk
+                || !self.checkData.uf2Ready;
+        };
+
+        self.buildBlockedNote = function() {
+            if (!self.checkData) {
+                return '';
+            }
+            if (self.checkData.errorsCount > 0 || !self.checkData.versionOk) {
+                return 'Build stays disabled while analysis errors remain. '
+                    + 'Fix the issues listed above, then run Analyze again.';
+            }
+            if (!self.checkData.uf2Ready) {
+                return 'Build stays disabled until UF2 firmwares are built '
+                    + '(Firmware tab). '
+                    + (self.checkData.uf2BlockingText || '');
+            }
+            return '';
         };
 
         self.analyzeApplication = function() {
@@ -229,10 +399,13 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             }
 
             self.loading = true;
+            self.analyzing = true;
+            self.analyzeProgress = 0;
+            self.analyzeProgressLabel = 'Starting analysis…';
             self.analyzeError = null;
             self.checkData = null;
+            self.packageBuilt = false;
 
-            toast.loading('Analyzing application...');
             developerService.checkApplication(self.config.moduleInDev)
                 .then(function(resp) {
                     const data = resp.data || {};
@@ -240,9 +413,24 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                     data.frontend = data.frontend || { errors: [], warnings: [] };
                     data.scripts = data.scripts || { errors: [], warnings: [] };
                     data.tests = data.tests || { errors: [], warnings: [] };
-                    data.changelog = data.changelog || {};
+                    data.changelog = data.changelog || { errors: [], warnings: [] };
                     data.breaking_changes = data.breaking_changes || { errors: [], warnings: [] };
                     data.firmwares = data.firmwares || { errors: [], warnings: [], count: 0 };
+
+                    data.backend.errors = self.__displayItems(data.backend.errors);
+                    data.backend.warnings = self.__displayItems(data.backend.warnings);
+                    data.frontend.errors = self.__displayItems(data.frontend.errors);
+                    data.frontend.warnings = self.__displayItems(data.frontend.warnings);
+                    data.scripts.errors = self.__displayItems(data.scripts.errors);
+                    data.scripts.warnings = self.__displayItems(data.scripts.warnings);
+                    data.tests.errors = self.__displayItems(data.tests.errors);
+                    data.tests.warnings = self.__displayItems(data.tests.warnings);
+                    data.changelog.errors = self.__displayItems(data.changelog.errors);
+                    data.changelog.warnings = self.__displayItems(data.changelog.warnings);
+                    data.breaking_changes.errors = self.__displayItems(data.breaking_changes.errors);
+                    data.breaking_changes.warnings = self.__displayItems(data.breaking_changes.warnings);
+                    data.firmwares.errors = self.__displayItems(data.firmwares.errors);
+                    data.firmwares.warnings = self.__displayItems(data.firmwares.warnings);
 
                     data.backend.metadata = data.backend.metadata || {};
                     data.backend.metadata.urls = data.backend.metadata.urls || {};
@@ -256,9 +444,11 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                     data.backend.metadata.urls.help = self.__buildHref(data.backend.metadata.urls.help);
                     data.backend.metadata.urls.bugs = self.__buildHref(data.backend.metadata.urls.bugs);
 
+                    self.__ensureChangelogVersionErrors(data);
                     data.errorsCount = self.__errorsCount(data);
                     data.warningsCount = self.__warningsCount(data);
                     data.versionOk = !data.changelog.unreleased
+                        && !!data.changelog.version
                         && data.changelog.version === data.backend.metadata.version;
                     data.uf2Ready = !(data.firmwares && data.firmwares.uf2_ready === false);
                     data.uf2BlockingText = (data.firmwares && data.firmwares.uf2_blocking
@@ -267,12 +457,14 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                         : '';
 
                     self.checkData = data;
+                    self.analyzeProgress = 100;
+                    self.analyzeProgressLabel = 'Analysis complete';
                     self.selectedTab = 'release';
                 }, function(error) {
                     self.analyzeError = error;
                 })
                 .finally(function() {
-                    toast.close();
+                    self.analyzing = false;
                     self.loading = false;
                 });
         };
@@ -290,20 +482,47 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             }
 
             self.loading = true;
+            self.packageBuilt = false;
             toast.loading('Building application...');
             developerService.buildApplication(self.config.moduleInDev, 30)
                 .then(function() {
-                    return developerService.downloadApplication();
-                }, function() {
-                    return $q.reject('stop-chain');
-                })
-                .then(function() {
+                    self.packageBuilt = true;
                     toast.success('Application built successfully');
-                }, function(err) {
-                    if (err !== 'stop-chain') {
-                        console.error('Download failed:', err);
-                        toast.error('Download failed');
-                    }
+                })
+                .finally(function() {
+                    self.loading = false;
+                });
+        };
+
+        self.downloadApplication = function() {
+            if (!self.packageBuilt || !self.requireSelectedApp()) {
+                return;
+            }
+
+            // rpcService.download opens a browser download window — no Promise.
+            // Do not toggle loading (a .then on undefined left buttons stuck forever).
+            // Cancelling the browser download is normal and must not show an error.
+            var win = developerService.downloadApplication();
+            if (!win) {
+                toast.warning('Download blocked — allow popups for this device');
+                return;
+            }
+            toast.info('Download started');
+        };
+
+        self.publishApplication = function() {
+            if (!self.packageBuilt || !self.requireSelectedApp() || !self.embeddedInDesktop) {
+                return;
+            }
+
+            var version = (self.checkData
+                && self.checkData.backend
+                && self.checkData.backend.metadata
+                && self.checkData.backend.metadata.version) || '';
+            self.loading = true;
+            developerService.publishApplication(self.config.moduleInDev, version)
+                .then(function() {
+                    toast.info('Publish request sent to CleepDesktop');
                 })
                 .finally(function() {
                     self.loading = false;
@@ -347,58 +566,259 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
 
         self.openFirmwareTab = function() {
             self.selectedTab = 'firmware';
-            self.refreshPicoSdk();
+            // Buttons already follow saved conf; quiet refresh keeps disk/version fresh.
+            self.refreshPicoSdk({ quiet: true });
             if (self.config.moduleInDev) {
                 self.refreshPicoFirmwareStatus();
             }
         };
 
-        self.__setPicoSdk = function(info) {
-            self.picoSdk = info || { installed: false };
-            if (!info) {
-                self.picoSdkSummary = '';
-                return;
+        self.__formatBytes = function(num) {
+            let value = Number(num) || 0;
+            const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+            for (let i = 0; i < units.length; i++) {
+                if (value < 1024 || i === units.length - 1) {
+                    if (i === 0) {
+                        return Math.round(value) + ' ' + units[i];
+                    }
+                    return value.toFixed(1) + ' ' + units[i];
+                }
+                value /= 1024;
             }
-            self.picoSdkSummary = [
-                info.installed ? 'installed' : 'not installed',
-                info.version ? ('version ' + info.version) : null,
-                info.revision ? ('rev ' + info.revision) : null,
-                info.updated_at ? ('updated ' + info.updated_at) : null,
-                'toolchain ' + (info.toolchain_ok ? 'ok' : 'missing'),
-            ].filter(Boolean).join(' · ');
+            return Math.round(Number(num) || 0) + ' B';
         };
 
-        self.refreshPicoSdk = function() {
-            self.loading = true;
-            developerService.picoSdkInfo()
+        self.__syncPicoSdkButtons = function() {
+            // Ready (SDK + apt tools) → Update/Uninstall; otherwise Install.
+            const ready = !!(self.picoSdk && self.picoSdk.installed && self.picoSdk.toolchain_ok);
+            const hasSdk = !!(self.picoSdk && self.picoSdk.installed);
+            // Also lock while a UF2 build runs (do not Update mid-build).
+            const busy = !!(self.picoSdkBusy || self.picoFirmwareBusy);
+            const loading = !!self.loading;
+            const diskBlocked = !!(self.picoSdk && self.picoSdk.disk_ok === false);
+            self.picoSdkButtons = [
+                {
+                    label: 'Install',
+                    icon: 'download',
+                    tooltip: 'Install compilation tools (first run often 10+ minutes)',
+                    disabled: loading || busy || ready || diskBlocked,
+                    click: function() { self.installPicoSdk(); },
+                },
+                {
+                    label: 'Update',
+                    icon: 'update',
+                    tooltip: 'Update compilation tools to the pinned version',
+                    disabled: loading || busy || !hasSdk,
+                    click: function() { self.updatePicoSdk(); },
+                },
+                {
+                    label: 'Uninstall',
+                    icon: 'delete',
+                    tooltip: 'Remove SDK tree (keeps apt packages)',
+                    disabled: loading || busy || !hasSdk,
+                    click: function() { self.uninstallPicoSdk(); },
+                },
+            ];
+        };
+        self.__syncPicoSdkButtons();
+
+        self.__syncPicoFirmwareBanner = function() {
+            const errors = [];
+            const warnings = [];
+
+            if (!self.config.moduleInDev) {
+                warnings.push('Select an application above to manage Pico firmwares.');
+            }
+
+            if (self.picoDiskNote) {
+                if (self.picoDiskNote.type === 'error') {
+                    errors.push(self.picoDiskNote.text);
+                } else if (self.picoDiskNote.type === 'warning') {
+                    warnings.push(self.picoDiskNote.text);
+                }
+            }
+
+            const sdk = self.picoSdk || {};
+            if (!sdk.installed) {
+                warnings.push('Compilation tools are not installed.');
+            } else if (!sdk.toolchain_ok) {
+                warnings.push('Compilation tools incomplete (compiler packages missing).');
+            }
+
+            const items = self.picoFirmwareItems || [];
+            let uf2Issue = false;
+            items.forEach(function(fw) {
+                if (fw.kind !== 'uf2') {
+                    return;
+                }
+                if (fw.status === 'missing') {
+                    uf2Issue = true;
+                    warnings.push(fw.slug + ': UF2 not built.');
+                } else if (fw.status === 'stale') {
+                    uf2Issue = true;
+                    warnings.push(fw.slug + ': build does not match sources.');
+                }
+            });
+            if (uf2Issue) {
+                warnings.push('Build UF2 firmwares before packaging on the Release tab.');
+            }
+
+            if (errors.length) {
+                self.picoFirmwareBanner = {
+                    type: 'error',
+                    icon: 'alert-circle',
+                    text: errors.concat(warnings).join(' · '),
+                };
+            } else if (warnings.length) {
+                self.picoFirmwareBanner = {
+                    type: 'warning',
+                    icon: 'alert',
+                    text: warnings.join(' · '),
+                };
+            } else {
+                self.picoFirmwareBanner = null;
+            }
+        };
+
+        self.__setPicoDiskNote = function(info) {
+            self.picoDiskNote = null;
+            if (!info || typeof info.disk_free_bytes !== 'number') {
+                return;
+            }
+            const free = self.__formatBytes(info.disk_free_bytes);
+            const need = typeof info.disk_required_bytes === 'number'
+                ? self.__formatBytes(info.disk_required_bytes)
+                : null;
+            if (info.disk_ok === false) {
+                self.picoDiskNote = {
+                    type: 'error',
+                    text: need
+                        ? ('Not enough free disk space: ' + free + ' free, need ' + need + '.')
+                        : ('Not enough free disk space: ' + free + ' free.'),
+                };
+                return;
+            }
+            if (info.disk_free_bytes <= self.PICO_DISK_WARN_BYTES) {
+                self.picoDiskNote = {
+                    type: 'warning',
+                    text: need
+                        ? ('Disk space getting low: ' + free + ' free (install needs about ' + need + ').')
+                        : ('Disk space getting low: ' + free + ' free.'),
+                };
+            }
+        };
+
+        self.__setPicoSdk = function(info) {
+            const sdkOk = !!(info && info.installed);
+            const toolsOk = !!(info && info.toolchain_ok);
+            self.picoSdk = info || { installed: false, toolchain_ok: false };
+            self.__setPicoDiskNote(info || null);
+
+            if (!sdkOk) {
+                self.picoSdkSummary = 'not installed';
+            } else {
+                const meta = [
+                    info.version ? ('version ' + info.version) : null,
+                    info.updated_at ? ('updated ' + info.updated_at) : null,
+                ].filter(Boolean);
+
+                if (!toolsOk) {
+                    self.picoSdkSummary = ['incomplete', 'compiler packages missing']
+                        .concat(meta)
+                        .join(' · ');
+                } else {
+                    self.picoSdkSummary = ['ready'].concat(meta).join(' · ');
+                }
+            }
+            self.__syncPicoSdkButtons();
+            // Rebuild Build/Flash enablement when tools readiness changes.
+            self.__syncPicoFirmwareItems();
+            self.__syncPicoFirmwareBanner();
+        };
+
+        self.__ensurePicoDiskSpace = function() {
+            if (!self.picoSdk || self.picoSdk.disk_ok !== false) {
+                return true;
+            }
+            toast.error(
+                'Not enough free disk space for Pico SDK install ('
+                + self.__formatBytes(self.picoSdk.disk_free_bytes)
+                + ' free, need '
+                + self.__formatBytes(self.picoSdk.disk_required_bytes)
+                + ')'
+            );
+            return false;
+        };
+
+        self.refreshPicoSdk = function(options) {
+            options = options || {};
+            const quiet = !!options.quiet;
+            if (!quiet) {
+                self.loading = true;
+                self.__syncPicoSdkButtons();
+            }
+            return developerService.picoSdkInfo()
                 .then(function(resp) {
                     self.__setPicoSdk(resp.data || {});
+                    return resp;
+                })
+                .catch(function(err) {
+                    if (!quiet) {
+                        toast.error(err || 'Unable to read Pico SDK status');
+                    }
                 })
                 .finally(function() {
-                    self.loading = false;
+                    if (!quiet) {
+                        self.loading = false;
+                    }
+                    self.__syncPicoSdkButtons();
                 });
         };
 
+        self.__resetPicoSdkProgress = function() {
+            self.picoSdkProgress = {
+                step: null,
+                label: '',
+                index: 0,
+                total: 0,
+                percent: 0,
+                done: false,
+            };
+            self.picoSdkProgressLabel = '';
+        };
+
         self.installPicoSdk = function() {
-            self.loading = true;
-            toast.info('Installing Pico SDK — follow the console below');
+            if (!self.__ensurePicoDiskSpace()) {
+                return;
+            }
+            self.picoSdkBusy = true;
+            self.__syncPicoSdkButtons();
+            self.__resetPicoSdkProgress();
+            self.picoSdkProgressLabel = 'Starting Pico SDK install…';
+            toast.info('Installing Pico SDK — steps + console below (often 10+ minutes)');
             developerService.picoSdkInstall()
-                .finally(function() {
-                    self.loading = false;
+                .catch(function() {
+                    self.picoSdkBusy = false;
+                    self.__syncPicoSdkButtons();
                 });
         };
 
         self.updatePicoSdk = function() {
-            self.loading = true;
-            toast.info('Updating Pico SDK — follow the console below');
+            self.picoSdkBusy = true;
+            self.__syncPicoSdkButtons();
+            self.__resetPicoSdkProgress();
+            self.picoSdkProgressLabel = 'Starting Pico SDK update…';
+            toast.info('Updating Pico SDK — follow steps + console below');
             developerService.picoSdkUpdate()
-                .finally(function() {
-                    self.loading = false;
+                .catch(function() {
+                    self.picoSdkBusy = false;
+                    self.__syncPicoSdkButtons();
                 });
         };
 
         self.uninstallPicoSdk = function() {
             self.loading = true;
+            self.__syncPicoSdkButtons();
             developerService.picoSdkUninstall()
                 .then(function(resp) {
                     self.__setPicoSdk(resp.data || { installed: false });
@@ -406,44 +826,175 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 })
                 .finally(function() {
                     self.loading = false;
+                    self.__syncPicoSdkButtons();
                 });
+        };
+
+        self.__firmwareKindLabel = function(kind) {
+            if (kind === 'uf2') {
+                return 'UF2';
+            }
+            if (kind === 'micropython') {
+                return 'MicroPython';
+            }
+            return kind || 'unknown';
+        };
+
+        self.__firmwareStatusLabel = function(item) {
+            const kind = item && item.kind;
+            const status = item && item.status;
+            if (kind === 'micropython' || status === 'n/a') {
+                return 'No build required';
+            }
+            if (status === 'missing') {
+                return 'UF2 not built';
+            }
+            if (status === 'stale') {
+                return 'Build does not match sources';
+            }
+            if (status === 'fresh') {
+                return 'UF2 build is up to date';
+            }
+            return status || 'Unknown status';
+        };
+
+        self.__syncPicoFirmwareItems = function() {
+            const items = (self.picoFirmwareStatus && self.picoFirmwareStatus.items) || [];
+            const toolsReady = !!(self.picoSdk && self.picoSdk.installed && self.picoSdk.toolchain_ok);
+            const busy = !!(self.loading || self.picoFirmwareBusy || self.picoSdkBusy);
+            self.picoFirmwareItems = items.map(function(item) {
+                const kindLabel = self.__firmwareKindLabel(item.kind);
+                const isUf2 = item.kind === 'uf2';
+                const isMpy = item.kind === 'micropython';
+                const canBuild = isUf2 && toolsReady;
+                const canFlash = isMpy || (isUf2 && item.status === 'fresh');
+                const board = item.board
+                    || (item.targets && item.targets.length ? item.targets[0] : null);
+                const titleBits = [kindLabel];
+                if (board) {
+                    titleBits.push(board);
+                }
+                if (item.version) {
+                    titleBits.push('v' + item.version);
+                }
+                const row = {
+                    slug: item.slug,
+                    kind: item.kind,
+                    status: item.status,
+                    version: item.version,
+                    board: board,
+                    targets: item.targets || [],
+                    title: item.slug + ' (' + titleBits.join(' · ') + ')',
+                    statusLabel: self.__firmwareStatusLabel(item),
+                    canBuild: canBuild,
+                    canFlash: canFlash,
+                };
+                row.buttons = [
+                    {
+                        label: 'Build',
+                        icon: 'hammer',
+                        tooltip: !isUf2
+                            ? 'No UF2 build for this firmware'
+                            : (!toolsReady
+                                ? 'Install compilation tools first'
+                                : ('Build ' + item.slug)),
+                        disabled: busy || !canBuild,
+                        click: function() { self.buildPicoFirmware(row); },
+                    },
+                    {
+                        label: 'Flash',
+                        icon: 'flash',
+                        tooltip: !canFlash
+                            ? (isUf2
+                                ? 'Build the UF2 first'
+                                : 'Cannot flash this firmware')
+                            : ('Offer "' + item.slug + '" to CleepDesktop'),
+                        disabled: busy || !canFlash,
+                        click: function() { self.flashPicoFirmware(row); },
+                    },
+                ];
+                return row;
+            });
         };
 
         self.__applyPicoFirmwareStatus = function(data) {
             self.picoFirmwareStatus = data || null;
-            self.picoFirmwareItems = (data && data.items) || [];
-            self.picoFirmwareLabels = self.picoFirmwareItems.map(function(item) {
-                return item.slug + ' [' + item.kind + '] ' + item.status
-                    + (item.message ? (' — ' + item.message) : '');
-            });
+            self.__syncPicoFirmwareItems();
+            self.__syncPicoFirmwareBanner();
         };
 
-        self.refreshPicoFirmwareStatus = function() {
+        self.refreshPicoFirmwareStatus = function(options) {
+            const quiet = !!(options && options.quiet);
             if (!self.requireSelectedApp()) {
                 return;
             }
-            self.loading = true;
+            if (!quiet) {
+                self.loading = true;
+                // Drop a stuck busy flag from a previous build whose end
+                // marker was missed, so Refresh always re-enables the row.
+                self.picoFirmwareBusy = false;
+                self.__syncPicoFirmwareItems();
+                self.__syncPicoSdkButtons();
+            }
             developerService.picoFirmwareStatus(self.config.moduleInDev)
                 .then(function(resp) {
-                    self.__applyPicoFirmwareStatus(resp.data || {});
                     if (resp.data && resp.data.sdk) {
                         self.__setPicoSdk(resp.data.sdk);
                     }
+                    self.__applyPicoFirmwareStatus(resp.data || {});
                 })
                 .finally(function() {
-                    self.loading = false;
+                    if (!quiet) {
+                        self.loading = false;
+                    }
+                    // Buttons were built while loading/busy — refresh enablement.
+                    self.__syncPicoFirmwareItems();
+                    self.__syncPicoSdkButtons();
                 });
         };
 
-        self.buildPicoFirmwares = function() {
-            if (!self.requireSelectedApp()) {
+        self.buildPicoFirmware = function(fw) {
+            if (!self.requireSelectedApp() || !fw || !fw.slug || !fw.canBuild) {
+                return;
+            }
+            if (self.picoFirmwareBusy || self.picoSdkBusy) {
+                toast.info('A firmware command is already running');
+                return;
+            }
+            self.picoFirmwareBusy = true;
+            self.__syncPicoFirmwareItems();
+            self.__syncPicoSdkButtons();
+            toast.info('Building "' + fw.slug + '" — follow the console below');
+            developerService.picoFirmwareBuild(self.config.moduleInDev, fw.slug)
+                .catch(function() {
+                    self.picoFirmwareBusy = false;
+                    self.__syncPicoFirmwareItems();
+                    self.__syncPicoSdkButtons();
+                });
+        };
+
+        self.flashPicoFirmware = function(fw) {
+            if (!self.requireSelectedApp() || !fw || !fw.slug || !fw.canFlash) {
+                return;
+            }
+            if (self.picoFirmwareBusy || self.picoSdkBusy) {
+                toast.info('A firmware command is already running');
                 return;
             }
             self.loading = true;
-            toast.info('Building UF2 firmwares — follow the console below');
-            developerService.picoFirmwareBuild(self.config.moduleInDev)
+            self.__syncPicoFirmwareItems();
+            self.__syncPicoSdkButtons();
+            developerService.picoFirmwareFlash(self.config.moduleInDev, fw.slug)
+                .then(function() {
+                    toast.success(
+                        'Offered to CleepDesktop — download popup or Flash Pico page '
+                        + '(Pico on the PC). If nothing appears, open Flash Pico manually.'
+                    );
+                })
                 .finally(function() {
                     self.loading = false;
+                    self.__syncPicoFirmwareItems();
+                    self.__syncPicoSdkButtons();
                 });
         };
 
@@ -459,19 +1010,34 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
 
         self.__resetWizard = function() {
             self.wizard = {
-                tab: 'name',
-                // Lock-ahead: only Name is clickable until Next unlocks the rest.
-                disabledTabs: ['type', 'firmware', 'build'],
+                tab: 'base',
+                // Lock-ahead: only Base is clickable until Next unlocks the rest.
+                disabledTabs: ['usage', 'infos', 'companion', 'build'],
                 name: '',
                 category: 'APPLICATION',
                 tags: [],
                 baseClass: 'CleepModule',
-                withFirmware: false,
+                deps: [],
+                description: '',
+                longDescription: '',
+                url: '',
+                firmware: null,
                 creating: false,
                 created: false,
                 error: null,
                 progress: 0,
             };
+            self.wizardDepOptions = self.__modulesList(false).map(function(name) {
+                return { value: name, label: name };
+            });
+        };
+
+        self.wizardDepsSummary = function() {
+            const deps = (self.wizard && self.wizard.deps) || [];
+            if (!deps.length) {
+                return 'none';
+            }
+            return deps.join(', ');
         };
 
         self.wizardNormalizedName = function() {
@@ -566,7 +1132,7 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             if (!self.wizard) {
                 return;
             }
-            self.wizard.disabledTabs = ['name', 'type', 'firmware'];
+            self.wizard.disabledTabs = ['base', 'usage', 'infos', 'companion'];
             self.wizard.tab = 'build';
         };
 
@@ -605,7 +1171,7 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             if (!self.wizard || self.wizard.creating) {
                 return;
             }
-            if (self.wizard.tab === 'name') {
+            if (self.wizard.tab === 'base') {
                 const name = self.wizardNormalizedName();
                 if (name.length < self.MIN_APPLICATION_NAME_LENGTH) {
                     toast.error(
@@ -621,7 +1187,7 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 }
                 self.wizard.name = name;
             }
-            if (self.wizard.tab === 'type' && !self.wizard.baseClass) {
+            if (self.wizard.tab === 'usage' && !self.wizard.baseClass) {
                 toast.error('Please select an application type');
                 return;
             }
@@ -640,14 +1206,14 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             }
             const name = self.wizardNormalizedName();
             if (name.length < self.MIN_APPLICATION_NAME_LENGTH) {
-                self.__unlockWizardTab('name');
-                self.wizard.tab = 'name';
+                self.__unlockWizardTab('base');
+                self.wizard.tab = 'base';
                 toast.error('Invalid application name');
                 return;
             }
             if (!self.wizard.baseClass) {
-                self.__unlockWizardTab('type');
-                self.wizard.tab = 'type';
+                self.__unlockWizardTab('usage');
+                self.wizard.tab = 'usage';
                 toast.error('Please select an application type');
                 return;
             }
@@ -661,7 +1227,11 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 baseClass: self.wizard.baseClass,
                 category: self.wizard.category,
                 tags: self.wizard.tags || [],
-                withFirmware: !!self.wizard.withFirmware,
+                deps: self.wizard.deps || [],
+                description: self.wizard.description || '',
+                longDescription: self.wizard.longDescription || '',
+                url: self.wizard.url || '',
+                firmware: self.wizard.firmware || null,
             })
                 .then(function() {
                     self.wizard.created = true;
@@ -815,7 +1385,75 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             function() { return self.developerService.firmwareOutput; },
             function(output) {
                 self.firmwareOutput = (!output || !output.length) ? '' : output.join('\n');
+                if (!self.picoFirmwareBusy || !output || !output.length) {
+                    return;
+                }
+                const tail = output.slice(-8).join('\n');
+                if (tail.indexOf('Firmware command completed successfully') !== -1) {
+                    self.picoFirmwareBusy = false;
+                    self.__syncPicoFirmwareItems();
+                    self.__syncPicoSdkButtons();
+                    toast.success('Firmware build finished');
+                    self.refreshPicoFirmwareStatus({ quiet: true });
+                } else if (tail.indexOf('Firmware command failed') !== -1
+                    || tail.indexOf('Firmware command was killed') !== -1) {
+                    self.picoFirmwareBusy = false;
+                    self.__syncPicoFirmwareItems();
+                    self.__syncPicoSdkButtons();
+                    toast.error('Firmware build failed — see console');
+                }
             },
+        );
+
+        $rootScope.$watch(
+            function() { return self.developerService.picoProgress; },
+            function(progress) {
+                if (!progress) {
+                    return;
+                }
+                self.picoSdkProgress = {
+                    step: progress.step || null,
+                    label: progress.label || '',
+                    index: progress.index || 0,
+                    total: progress.total || 0,
+                    percent: typeof progress.percent === 'number' ? progress.percent : 0,
+                    done: !!progress.done,
+                };
+                if (progress.label) {
+                    self.picoSdkProgressLabel = progress.label;
+                }
+                if (progress.done || progress.step === 'failed') {
+                    self.picoSdkBusy = false;
+                    self.__syncPicoSdkButtons();
+                    if (progress.done) {
+                        self.picoSdkProgress.percent = 100;
+                        // Optimistic: unlock UI immediately; refresh quietly
+                        // (do not set loading — that disables every page button).
+                        self.picoSdk = self.picoSdk || {};
+                        self.picoSdk.installed = true;
+                        self.refreshPicoSdk({ quiet: true });
+                        toast.success('Pico SDK operation finished');
+                    } else if (progress.step === 'failed') {
+                        toast.error(progress.label || 'Pico SDK operation failed');
+                    }
+                } else if (progress.step) {
+                    self.picoSdkBusy = true;
+                    self.__syncPicoSdkButtons();
+                }
+            },
+            true
+        );
+
+        $rootScope.$watch(
+            function() { return self.developerService.checkProgress; },
+            function(progress) {
+                if (!progress || !self.analyzing) {
+                    return;
+                }
+                self.analyzeProgress = progress.percent || 0;
+                self.analyzeProgressLabel = progress.label || self.analyzeProgressLabel;
+            },
+            true
         );
 
         $rootScope.$watchCollection(

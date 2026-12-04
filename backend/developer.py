@@ -2,8 +2,10 @@
 # -*- coding: utf-8 -*-
 
 import os
+import re
 import inspect
 import json
+import time
 from cleep.core import CleepModule
 from cleep.libs.internals.console import Console, EndlessConsole
 from cleep.exception import CommandError, MissingParameter, InvalidParameter
@@ -51,9 +53,36 @@ class Developer(CleepModule):
     MODULE_URLBUGS = "https://github.com/CleepDevice/cleepapp-developer/issues"
 
     MODULE_CONFIG_FILE = "developer.conf"
-    DEFAULT_CONFIG = {"moduleindev": None}
+    DEFAULT_CONFIG = {
+        "moduleindev": None,
+        # Last known Pico SDK snapshot (None when not installed).
+        "picosdk": None,
+        # Mirror of PICO_SDK_VERSION for the UI (kept in sync on configure).
+        "picosdkversion": "2.1.1",
+    }
 
-    BUFFER_SIZE = 10
+    # Batch console lines before RPC fan-out (queue max is 100 per client).
+    BUFFER_SIZE = 40
+    # Also flush firmware console on a timer so the UI stays responsive without
+    # one-event-per-line storms.
+    FIRMWARE_FLUSH_INTERVAL_S = 0.5
+    # cleep-cli pico sdk install/update step markers (stdout)
+    PICO_STEP_RE = re.compile(
+        r"^CLEEP_PICO_STEP:(\d+)/(\d+):([^:]+):(.*)$"
+    )
+    # Drop git/apt percent redraws that survived quiet CLI flags (and other tools).
+    CONSOLE_NOISE_RE = re.compile(
+        r"(?:"
+        r"Receiving objects:\s*\d+%|"
+        r"Resolving deltas:\s*\d+%|"
+        r"Counting objects:\s*\d+%|"
+        r"Compressing objects:\s*\d+%|"
+        r"Unpacking objects:\s*\d+%|"
+        r"Remote:\s+Compressing objects:\s*\d+%|"
+        r"Progress:\s*\d+"
+        r")",
+        re.IGNORECASE,
+    )
 
     PATH_MODULE_TESTS = "/root/cleep/modules/%(MODULE_NAME)s/tests/"
     PATH_MODULE_FRONTEND = "/root/cleep/modules/%(MODULE_NAME)s/frontend/"
@@ -88,6 +117,10 @@ class Developer(CleepModule):
         "SERVICE",
         "HOBBY",
     )
+    APP_FIRMWARE_KINDS = (
+        "uf2",
+        "micropython",
+    )
     CLI_API_DOC_CMD = '%s modapidoc --module "%s" --preview'
     CLI_API_DOC_ZIP_PATH_CMD = '%s modapidocpath --module "%s"'
     CLI_DOC_CMD = '%s moddoc --module "%s"'
@@ -100,9 +133,12 @@ class Developer(CleepModule):
     CLI_CHECK_DOC_CMD = '%s modcheckdoc --module "%s" --json'
     CLI_CHECK_BREAKING_CHANGES_CMD = '%s modcheckbreakingchanges --module "%s" --json'
     CLI_BUILD_APP_CMD = '%s modbuild --module "%s"'
+    # Pico SDK git tag/ref pinned by this developer release (not master).
+    # Bump via a new cleepapp-developer publication after validating on CleepOs.
+    PICO_SDK_VERSION = "2.1.1"
     CLI_PICO_SDK_INFO_CMD = "%s pico sdk info --json"
-    CLI_PICO_SDK_INSTALL_CMD = "%s pico sdk install"
-    CLI_PICO_SDK_UPDATE_CMD = "%s pico sdk update"
+    CLI_PICO_SDK_INSTALL_CMD = '%s pico sdk install --version "%s"'
+    CLI_PICO_SDK_UPDATE_CMD = '%s pico sdk update --version "%s"'
     CLI_PICO_SDK_UNINSTALL_CMD = "%s pico sdk uninstall --json"
     CLI_PICO_STATUS_CMD = '%s pico status --module "%s" --json'
     CLI_PICO_BUILD_CMD = '%s pico build --module "%s"'
@@ -128,7 +164,10 @@ class Developer(CleepModule):
         self.__docs_task = None
         self.__docs_buffer = []
         self.__firmware_task = None
+        self.__firmware_task_kind = None
         self.__firmware_buffer = []
+        self.__firmware_last_flush = 0.0
+        self.__pico_progress_terminal = False
         self.__module_in_dev = None
         self.__rw_enabled_during_configure = False
 
@@ -140,6 +179,11 @@ class Developer(CleepModule):
         self.sync_started_event = self._get_event("developer.sync.started")
         self.sync_done_event = self._get_event("developer.sync.done")
         self.sync_failed_event = self._get_event("developer.sync.failed")
+        self.check_progress_event = self._get_event("developer.check.progress")
+        self.pico_progress_event = self._get_event("developer.pico.progress")
+        # Same bus event as Update after install — CleepDesktop listens for it.
+        self.module_firmware_event = self._get_event("update.module.firmware")
+        self.publish_request_event = self._get_event("developer.publish.request")
 
     def _configure(self):
         """
@@ -147,6 +191,9 @@ class Developer(CleepModule):
         """
         self.__module_in_dev = self._get_config_field("moduleindev")
         self.logger.debug("Module in development: %s", self.__module_in_dev)
+        # Keep UI pin in sync with this developer release.
+        if self._get_config_field("picosdkversion") != self.PICO_SDK_VERSION:
+            self._set_config_field("picosdkversion", self.PICO_SDK_VERSION)
 
         # Remount RW only when configure must write (first device create).
         # Usual reboot with moduleindev: defer remount to _on_start to keep
@@ -511,6 +558,11 @@ class Developer(CleepModule):
         base_class="CleepModule",
         category="APPLICATION",
         tags=None,
+        deps=None,
+        description=None,
+        long_description=None,
+        url=None,
+        firmware=None,
         with_firmware=False,
     ):
         """
@@ -521,7 +573,12 @@ class Developer(CleepModule):
             base_class (string): core base class
             category (string): market category
             tags (list): optional MODULE_TAGS
-            with_firmware (bool): scaffold firmwares/<module>/ UF2 sources
+            deps (list): optional MODULE_DEPS (other Cleep apps)
+            description (string): optional MODULE_DESCRIPTION
+            long_description (string): optional MODULE_LONGDESCRIPTION
+            url (string): optional MODULE_URLSITE
+            firmware (string): optional firmware kind (``uf2`` or ``micropython``)
+            with_firmware (bool): deprecated alias for ``firmware="uf2"``
 
         Raises:
             CommandError: if command failed
@@ -534,6 +591,12 @@ class Developer(CleepModule):
         category = (category or "APPLICATION").upper()
         if category not in self.APP_CATEGORIES:
             raise InvalidParameter('Unsupported category "%s"' % category)
+        if firmware is None and with_firmware:
+            firmware = "uf2"
+        if firmware:
+            firmware = str(firmware).strip().lower()
+            if firmware not in self.APP_FIRMWARE_KINDS:
+                raise InvalidParameter('Unsupported firmware "%s"' % firmware)
 
         self.__stop_watch_service()
 
@@ -543,8 +606,21 @@ class Developer(CleepModule):
             tag = str(tag).strip()
             if tag:
                 cmd += ' --tag "%s"' % tag.replace('"', "")
-        if with_firmware:
-            cmd += " --firmware"
+        for dep in deps or []:
+            dep = re.sub(r"[^0-9a-zA-Z]+", "", str(dep)).lstrip("0123456789").lower()
+            if dep and dep != module_name:
+                cmd += ' --dep "%s"' % dep
+        description = str(description or "").strip()
+        if description:
+            cmd += ' --description "%s"' % description.replace('"', "")
+        long_description = str(long_description or "").strip()
+        if long_description:
+            cmd += ' --long-description "%s"' % long_description.replace('"', "")
+        url = str(url or "").strip()
+        if url:
+            cmd += ' --url "%s"' % url.replace('"', "")
+        if firmware:
+            cmd += ' --firmware "%s"' % firmware
         self.logger.debug("Create app cmd: %s", cmd)
 
         try:
@@ -640,11 +716,16 @@ class Developer(CleepModule):
 
     def __cli_check(self, command, error_message, timeout=15.0):
         """
-        Execute cleep-cli check specified by command
+        Execute cleep-cli check specified by command.
+
+        Like detect_breaking_changes: always try to parse --json output even when
+        the CLI exits non-zero (validation findings). Only raise when JSON is
+        missing on a successful exit; on failure without JSON, return a synthetic
+        errors list so Analyze can still show a partial report.
 
         Args:
             command (str): cli command to execute
-            error_message (str): error message to throw if error occured
+            error_message (str): error message used when the CLI fails without JSON
             timeout (float): timeout value
 
         Returns:
@@ -655,18 +736,55 @@ class Developer(CleepModule):
         self.logger.debug(
             'Cli command "%s" output: %s | %s', command, res["stdout"], res["stderr"]
         )
-        if res["returncode"] != 0:
-            self.logger.error('Command "%s" failed: %s', command, res)
-            raise CommandError(error_message)
 
         try:
             valid_json = filter(Developer.valid_json, res["stdout"])
-            return json.loads("".join(valid_json))
+            parsed = json.loads("".join(valid_json))
+            if not isinstance(parsed, dict):
+                raise ValueError("CLI JSON output is not an object")
+            if res["returncode"] != 0:
+                self.logger.warning(
+                    'Command "%s" exited %s with JSON payload (keeping report)',
+                    command,
+                    res["returncode"],
+                )
+            return parsed
         except Exception as error:
+            if res["returncode"] != 0:
+                self.logger.error('Command "%s" failed without JSON: %s', command, res)
+                return {
+                    "errors": [error_message],
+                    "warnings": [],
+                }
             self.logger.exception('Error parsing command "%s" output', command)
             raise CommandError(
                 "Error parsing check result. Check Cleep logs"
             ) from error
+
+    def __emit_check_progress(self, step, label, index, total):
+        """
+        Notify UI of Analyze progress (developer.check.progress).
+
+        Args:
+            step (str): step id (backend, frontend, …, done)
+            label (str): human-readable label for the progress bar
+            index (int): 0-based step index (total when done)
+            total (int): number of check steps
+        """
+        percent = 100 if total <= 0 else int(round(100.0 * index / total))
+        if percent > 100:
+            percent = 100
+        self.check_progress_event.send(
+            params={
+                "step": step,
+                "label": label,
+                "index": index,
+                "total": total,
+                "percent": percent,
+            },
+            to="rpc",
+            render=False,
+        )
 
     @staticmethod
     def __import_firmware_manifest():
@@ -674,19 +792,45 @@ class Developer(CleepModule):
         Import firmware_manifest helpers (lazy for older Cleep cores).
 
         Returns:
-            tuple: (FirmwareManifestError, scan_firmware_sources, firmwares_uf2_readiness)
+            dict: helpers keyed by name
         """
         from cleep.libs.internals.firmware_manifest import (
+            AUTHOR_MANIFEST_NAME,
+            BUILD_DIR,
+            DIST_DIR,
+            KIND_UF2,
+            MANIFEST_EXT,
+            UF2_STATUS_FRESH,
+            UF2_STATUS_NA,
+            ZIP_EXT,
             FirmwareManifestError,
-            firmwares_uf2_readiness,
-            scan_firmware_sources,
+            evaluate_uf2_build_status,
+            load_author_manifest,
+            validate_source_layout,
         )
 
-        return FirmwareManifestError, scan_firmware_sources, firmwares_uf2_readiness
+        return {
+            "AUTHOR_MANIFEST_NAME": AUTHOR_MANIFEST_NAME,
+            "BUILD_DIR": BUILD_DIR,
+            "DIST_DIR": DIST_DIR,
+            "KIND_UF2": KIND_UF2,
+            "MANIFEST_EXT": MANIFEST_EXT,
+            "UF2_STATUS_FRESH": UF2_STATUS_FRESH,
+            "UF2_STATUS_NA": UF2_STATUS_NA,
+            "ZIP_EXT": ZIP_EXT,
+            "FirmwareManifestError": FirmwareManifestError,
+            "evaluate_uf2_build_status": evaluate_uf2_build_status,
+            "load_author_manifest": load_author_manifest,
+            "validate_source_layout": validate_source_layout,
+        }
 
     def __check_firmwares(self, module_name):
         """
-        Validate optional ``firmwares/<slug>/`` sources and UF2 build freshness.
+        Validate optional ``firmwares/<slug>/`` content and UF2 build freshness.
+
+        Checks author ``firmware.manifest``, source layout (CMake + C/C++ for uf2,
+        ``files/*.py`` for micropython), ``app`` matching the module name, and
+        UF2 freshness. Collects every slug error instead of stopping at the first.
 
         Returns:
             dict: errors, warnings, files, count, uf2_ready, uf2_blocking, items
@@ -705,11 +849,7 @@ class Developer(CleepModule):
             return out
 
         try:
-            (
-                FirmwareManifestError,
-                scan_firmware_sources,
-                firmwares_uf2_readiness,
-            ) = self.__import_firmware_manifest()
+            fw = self.__import_firmware_manifest()
         except ImportError:
             out["errors"].append(
                 "Unable to import cleep.libs.internals.firmware_manifest "
@@ -719,19 +859,71 @@ class Developer(CleepModule):
             out["uf2_blocking"] = ["firmware_manifest unavailable"]
             return out
 
-        try:
-            sources = scan_firmware_sources(firmwares_path)
-            readiness = firmwares_uf2_readiness(firmwares_path)
-        except FirmwareManifestError as error:
-            out["errors"].append(str(error))
-            out["uf2_ready"] = False
-            out["uf2_blocking"] = [str(error)]
-            return out
+        FirmwareManifestError = fw["FirmwareManifestError"]
+        author_manifest_name = fw["AUTHOR_MANIFEST_NAME"]
+        build_dir = fw["BUILD_DIR"]
+        dist_dir = fw["DIST_DIR"]
+        manifest_ext = fw["MANIFEST_EXT"]
+        zip_ext = fw["ZIP_EXT"]
+        kind_uf2 = fw["KIND_UF2"]
+        status_fresh = fw["UF2_STATUS_FRESH"]
+        status_na = fw["UF2_STATUS_NA"]
+        load_author_manifest = fw["load_author_manifest"]
+        validate_source_layout = fw["validate_source_layout"]
+        evaluate_uf2_build_status = fw["evaluate_uf2_build_status"]
+
+        slug_re = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+        sources = []
+        for entry in sorted(os.listdir(firmwares_path)):
+            source_dir = os.path.join(firmwares_path, entry)
+            if not os.path.isdir(source_dir):
+                if entry.endswith(zip_ext) or entry.endswith(manifest_ext):
+                    continue
+                if entry in (".gitkeep", dist_dir, build_dir):
+                    continue
+                out["errors"].append(
+                    'Unexpected file in firmwares/: "%s" '
+                    "(use one folder per firmware)" % entry
+                )
+                continue
+            if entry.startswith(".") or entry in (dist_dir, build_dir):
+                continue
+
+            slug_prefix = 'Firmware "%s": ' % entry
+            if not slug_re.match(entry):
+                out["errors"].append(
+                    slug_prefix
+                    + "invalid folder name (use lowercase [a-z][a-z0-9_]*)"
+                )
+                continue
+
+            manifest_path = os.path.join(source_dir, author_manifest_name)
+            try:
+                data = load_author_manifest(manifest_path)
+                validate_source_layout(source_dir, data["kind"])
+            except FirmwareManifestError as error:
+                out["errors"].append(slug_prefix + str(error))
+                continue
+
+            manifest_app = (data.get("app") or "").strip()
+            if manifest_app and manifest_app != module_name:
+                out["errors"].append(
+                    slug_prefix
+                    + 'manifest app "%s" must match module name "%s"'
+                    % (manifest_app, module_name)
+                )
+                continue
+
+            sources.append(
+                {
+                    "slug": entry,
+                    "source_dir": source_dir,
+                    "manifest_path": manifest_path,
+                    "data": data,
+                }
+            )
 
         out["count"] = len(sources)
-        out["uf2_ready"] = readiness.get("uf2_ready", True)
-        out["uf2_blocking"] = readiness.get("uf2_blocking") or []
-        out["items"] = readiness.get("items") or []
         out["files"] = [
             {
                 "id": source.get("slug"),
@@ -742,11 +934,87 @@ class Developer(CleepModule):
             }
             for source in sources
         ]
-        if out["uf2_blocking"]:
+
+        # Freshness only on valid sources (avoid re-scan that aborts on a bad sibling)
+        items = []
+        blocking = []
+        for source in sources:
+            data = source["data"]
+            kind = data.get("kind")
+            targets = list(data.get("targets") or [])
+            board = targets[0] if targets else None
+            if kind != kind_uf2:
+                items.append(
+                    {
+                        "slug": source["slug"],
+                        "kind": kind,
+                        "status": status_na,
+                        "message": "No UF2 compile required",
+                        "version": data.get("version"),
+                        "targets": targets,
+                        "board": board,
+                    }
+                )
+                continue
+            status = evaluate_uf2_build_status(source["source_dir"], data)
+            items.append(
+                {
+                    "slug": source["slug"],
+                    "kind": kind,
+                    "status": status["status"],
+                    "message": status["message"],
+                    "version": status["version"],
+                    "targets": targets,
+                    "board": board,
+                }
+            )
+            if status["status"] != status_fresh:
+                blocking.append("%s: %s" % (source["slug"], status["message"]))
+
+        out["items"] = items
+        out["uf2_blocking"] = blocking
+        out["uf2_ready"] = len(blocking) == 0 and not out["errors"]
+        if blocking:
             out["warnings"].extend(
-                ["UF2 build required: %s" % msg for msg in out["uf2_blocking"]]
+                ["UF2 build required: %s" % msg for msg in blocking]
             )
         return out
+
+    def __enrich_changelog_gate(self, changelog_result, backend_result):
+        """
+        Turn Unreleased / version mismatch into changelog errors for the report.
+
+        Args:
+            changelog_result (dict): modcheckchangelog JSON (mutated)
+            backend_result (dict): modcheckbackend JSON
+        """
+        if not isinstance(changelog_result, dict):
+            return
+        errors = list(changelog_result.get("errors") or [])
+        warnings = list(changelog_result.get("warnings") or [])
+        backend_version = (backend_result.get("metadata") or {}).get("version")
+        changelog_version = changelog_result.get("version")
+
+        if changelog_result.get("unreleased"):
+            errors.append(
+                "Changelog top section is still Unreleased — publish a versioned "
+                "entry before build"
+            )
+        if not changelog_version:
+            errors.append(
+                "Could not read a version from the changelog top section "
+                "(expected keep-a-changelog ## [x.y.z])"
+            )
+        elif not backend_version:
+            errors.append("Could not read MODULE_VERSION from the backend check")
+        elif changelog_version != backend_version:
+            errors.append(
+                'Changelog version "%s" does not match MODULE_VERSION "%s"'
+                % (changelog_version, backend_version)
+            )
+
+        changelog_result["errors"] = errors
+        changelog_result["warnings"] = warnings
 
     def check_application(self, module_name):
         """
@@ -768,30 +1036,56 @@ class Developer(CleepModule):
         if not os.path.exists(module_path):
             raise InvalidParameter(f'Module "{module_name}" does not exist')
 
-        # execute checks
+        steps = (
+            ("backend", "Checking backend…"),
+            ("frontend", "Checking frontend…"),
+            ("scripts", "Checking scripts…"),
+            ("tests", "Checking tests…"),
+            ("changelog", "Checking changelog…"),
+            ("breaking_changes", "Detecting breaking changes…"),
+            ("firmwares", "Checking firmwares…"),
+        )
+        total = len(steps)
+
+        self.__emit_check_progress(steps[0][0], steps[0][1], 0, total)
         backend_result = self.__cli_check(
             self.CLI_CHECK_BACKEND_CMD % (self.CLI, module_name),
             "Backend source code check failed",
         )
+
+        self.__emit_check_progress(steps[1][0], steps[1][1], 1, total)
         frontend_result = self.__cli_check(
             self.CLI_CHECK_FRONTEND_CMD % (self.CLI, module_name),
             "Frontend source code check failed",
         )
+
+        self.__emit_check_progress(steps[2][0], steps[2][1], 2, total)
         scripts_result = self.__cli_check(
             self.CLI_CHECK_SCRIPTS_CMD % (self.CLI, module_name),
             "Scripts check failed",
         )
+
+        self.__emit_check_progress(steps[3][0], steps[3][1], 3, total)
         tests_result = self.__cli_check(
             self.CLI_CHECK_TESTS_CMD % (self.CLI, module_name),
             "Tests check failed",
         )
+
+        self.__emit_check_progress(steps[4][0], steps[4][1], 4, total)
         changelog_result = self.__cli_check(
             self.CLI_CHECK_CHANGELOG_CMD % (self.CLI, module_name),
             "Changelog check failed",
         )
+
+        self.__emit_check_progress(steps[5][0], steps[5][1], 5, total)
         # Breaking-changes CLI exits 1 when issues exist — still parse JSON.
         breaking_changes_result = self.detect_breaking_changes(module_name)
+
+        self.__emit_check_progress(steps[6][0], steps[6][1], 6, total)
         firmwares_result = self.__check_firmwares(module_name)
+
+        self.__enrich_changelog_gate(changelog_result, backend_result)
+        self.__emit_check_progress("done", "Analysis complete", total, total)
 
         return {
             "backend": backend_result,
@@ -856,6 +1150,38 @@ class Developer(CleepModule):
             "filepath": self.__last_application_build["package"],
             "filename": os.path.basename(self.__last_application_build["package"]),
         }
+
+    def publish_application(self, module_name, version=None):
+        """
+        Ask CleepDesktop to open the market publish flow for an application.
+
+        Emits ``developer.publish.request`` (propagated). Desktop shows either
+        a market confirm dialog (when a Cleep website API URL is configured) or
+        an interest / Discord info dialog otherwise.
+
+        Args:
+            module_name (str): module name
+            version (str): optional version string (MODULE_VERSION)
+
+        Returns:
+            dict: ``{started: True, module, version}``
+        """
+        if not module_name:
+            raise MissingParameter('Parameter "module_name" is missing')
+
+        version_str = version or ""
+        if not version_str and self.__last_application_build:
+            version_str = str(self.__last_application_build.get("version") or "")
+
+        self.publish_request_event.send(
+            params={"module": module_name, "version": version_str}
+        )
+        self.logger.info(
+            'Offered publish request for "%s" (%s) to CleepDesktop',
+            module_name,
+            version_str or "?",
+        )
+        return {"started": True, "module": module_name, "version": version_str}
 
     def __tests_callback(self, stdout, stderr):
         """
@@ -1133,18 +1459,107 @@ class Developer(CleepModule):
             "breaking_changes": breaking["returncode"] != 0,
         }
 
+    def __emit_pico_progress(self, step, label, index, total, done=False):
+        """
+        Notify UI of Pico SDK install/update progress (developer.pico.progress).
+
+        Args:
+            step (str): step id
+            label (str): human-readable label
+            index (int): 1-based step index (total when done)
+            total (int): number of steps
+            done (bool): True when finished successfully
+        """
+        if done:
+            percent = 100
+        elif total <= 0:
+            percent = 0
+        else:
+            # Index is 1-based "current step"; show progress into that step.
+            percent = int(round(100.0 * max(index - 1, 0) / total))
+        if percent > 100:
+            percent = 100
+        # Avoid duplicate terminal events (CLI done marker + end callback).
+        if done or step == "failed":
+            if self.__pico_progress_terminal:
+                return
+            self.__pico_progress_terminal = True
+        self.pico_progress_event.send(
+            params={
+                "step": step,
+                "label": label,
+                "index": index,
+                "total": total,
+                "percent": percent,
+                "done": bool(done),
+            },
+            to="rpc",
+            render=False,
+        )
+
+    @classmethod
+    def __is_console_noise(cls, line):
+        """True for git/apt percent redraw lines that should not hit the RPC bus."""
+        text = (line or "").strip()
+        if not text:
+            return True
+        return bool(cls.CONSOLE_NOISE_RE.search(text))
+
+    def __flush_firmware_buffer(self):
+        if not self.__firmware_buffer:
+            return
+        self.firmware_output_event.send(
+            params={"messages": list(self.__firmware_buffer)},
+            to="rpc",
+            render=False,
+        )
+        del self.__firmware_buffer[:]
+        self.__firmware_last_flush = time.time()
+
+    def __maybe_flush_firmware_buffer(self, force=False):
+        if not self.__firmware_buffer:
+            return
+        due = (
+            force
+            or len(self.__firmware_buffer) >= self.BUFFER_SIZE
+            or (
+                time.time() - self.__firmware_last_flush
+                >= self.FIRMWARE_FLUSH_INTERVAL_S
+            )
+        )
+        if due:
+            self.__flush_firmware_buffer()
+
     def __firmware_callback(self, stdout, stderr):
         message = (stdout if stdout is not None else "") + (
             stderr if stderr is not None else ""
         )
-        self.__firmware_buffer.append(message)
-        if len(self.__firmware_buffer) % self.BUFFER_SIZE == 0:
-            self.firmware_output_event.send(
-                params={"messages": self.__firmware_buffer[: self.BUFFER_SIZE]},
-                to="rpc",
-                render=False,
-            )
-            del self.__firmware_buffer[: self.BUFFER_SIZE]
+        # Split so step markers mid-chunk are still detected.
+        lines = message.splitlines() or [message]
+        console_lines = []
+        flush_now = False
+        for line in lines:
+            match = self.PICO_STEP_RE.match(line.strip())
+            if match:
+                index = int(match.group(1))
+                total = int(match.group(2))
+                step_id = match.group(3)
+                label = match.group(4).strip()
+                done = step_id == "done"
+                self.__emit_pico_progress(
+                    step_id, label, index, total, done=done
+                )
+                flush_now = True
+                # Keep markers out of the console; human === headers remain.
+                continue
+            if self.__is_console_noise(line):
+                continue
+            console_lines.append(line)
+
+        if console_lines:
+            # Preserve trailing newline behavior for the viewer.
+            self.__firmware_buffer.append("\n".join(console_lines))
+        self.__maybe_flush_firmware_buffer(force=flush_now)
 
     def __firmware_end_callback(self, return_code, killed):
         self.logger.info(
@@ -1152,19 +1567,16 @@ class Developer(CleepModule):
             return_code,
             killed,
         )
-        if self.__firmware_buffer:
-            self.firmware_output_event.send(
-                params={"messages": self.__firmware_buffer[: self.BUFFER_SIZE]},
-                to="rpc",
-                render=False,
-            )
-            del self.__firmware_buffer[: self.BUFFER_SIZE]
+        task_kind = self.__firmware_task_kind
+        self.__flush_firmware_buffer()
         if killed:
             self.firmware_output_event.send(
                 params={"messages": "Firmware command was killed"},
                 to="rpc",
                 render=False,
             )
+            if task_kind == "pico_sdk":
+                self.__emit_pico_progress("failed", "Interrupted", 0, 0, done=False)
         elif return_code != 0:
             self.firmware_output_event.send(
                 params={
@@ -1173,18 +1585,35 @@ class Developer(CleepModule):
                 to="rpc",
                 render=False,
             )
+            if task_kind == "pico_sdk":
+                self.__emit_pico_progress(
+                    "failed", "Failed (code %s)" % return_code, 0, 0, done=False
+                )
         else:
             self.firmware_output_event.send(
                 params={"messages": "Firmware command completed successfully"},
                 to="rpc",
                 render=False,
             )
+            if task_kind == "pico_sdk":
+                # Ensure bar reaches 100% even if the CLI done marker was missed.
+                self.__emit_pico_progress("done", "Complete", 1, 1, done=True)
+                try:
+                    self.__save_pico_sdk_status(self.__read_pico_sdk_info())
+                except Exception:
+                    self.logger.exception(
+                        "Unable to persist Pico SDK status after install/update"
+                    )
         self.__firmware_task = None
+        self.__firmware_task_kind = None
 
-    def __start_firmware_task(self, cmd, started_message):
+    def __start_firmware_task(self, cmd, started_message, kind="firmware"):
         if self.__firmware_task:
             raise CommandError("A firmware command is already running")
         self.__firmware_buffer = []
+        self.__firmware_last_flush = 0.0
+        self.__pico_progress_terminal = False
+        self.__firmware_task_kind = kind
         self.logger.debug("Firmware cmd: %s", cmd)
         self.__firmware_task = EndlessConsole(
             cmd, self.__firmware_callback, self.__firmware_end_callback
@@ -1196,13 +1625,33 @@ class Developer(CleepModule):
             render=False,
         )
 
-    def pico_sdk_info(self):
+    def __save_pico_sdk_status(self, info):
         """
-        Return Pico SDK install metadata (cleep-cli pico sdk info).
+        Persist last Pico SDK snapshot in module config.
 
-        Returns:
-            dict: SDK info
+        Stores ``None`` when the SDK is not installed so the UI can enable
+        Install immediately without a Refresh round-trip.
         """
+        if not isinstance(info, dict) or not info.get("installed"):
+            self._set_config_field("picosdk", None)
+            return None
+        snapshot = {
+            "installed": True,
+            "path": info.get("path"),
+            "revision": info.get("revision"),
+            "version": info.get("version"),
+            "requested_version": info.get("requested_version") or self.PICO_SDK_VERSION,
+            "updated_at": info.get("updated_at"),
+            "toolchain_ok": info.get("toolchain_ok"),
+            "disk_free_bytes": info.get("disk_free_bytes"),
+            "disk_required_bytes": info.get("disk_required_bytes"),
+            "disk_ok": info.get("disk_ok"),
+        }
+        self._set_config_field("picosdk", snapshot)
+        return snapshot
+
+    def __read_pico_sdk_info(self):
+        """Read live Pico SDK info from cleep-cli (raises CommandError)."""
         console = Console()
         cmd = self.CLI_PICO_SDK_INFO_CMD % self.CLI
         result = console.command(cmd, 30.0)
@@ -1211,27 +1660,99 @@ class Developer(CleepModule):
                 "Unable to read Pico SDK info: %s"
                 % ("\n".join(result.get("stderr") or []) or "cli error")
             )
-        raw = "".join(filter(Developer.valid_json, result.get("stdout") or []))
+        return self.__parse_cli_json(
+            result.get("stdout"), "Invalid Pico SDK info JSON"
+        )
+
+    @staticmethod
+    def __parse_cli_json(stdout_lines, error_message):
+        """
+        Parse JSON from cleep-cli stdout (one-line or pretty-printed).
+
+        Args:
+            stdout_lines (list|str): Console.command stdout
+            error_message (str): CommandError message on failure
+
+        Returns:
+            dict|list: parsed JSON
+
+        Raises:
+            CommandError: if JSON cannot be parsed
+        """
+        if isinstance(stdout_lines, (list, tuple)):
+            chunks = [str(line) for line in stdout_lines]
+        elif stdout_lines:
+            chunks = [str(stdout_lines)]
+        else:
+            chunks = []
+        # Prefer a single line that looks like a full JSON value.
+        for line in chunks:
+            stripped = line.strip()
+            if stripped.startswith(("{", "[")) and stripped.endswith(("}", "]")):
+                try:
+                    return json.loads(stripped)
+                except Exception:
+                    pass
+        joined = "".join(chunks).strip()
+        if not joined:
+            raise CommandError(error_message)
         try:
-            return json.loads(raw)
+            return json.loads(joined)
         except Exception as error:
-            raise CommandError("Invalid Pico SDK info JSON") from error
+            raise CommandError(error_message) from error
+
+    def pico_sdk_info(self):
+        """
+        Return Pico SDK install metadata (cleep-cli pico sdk info).
+
+        Also persists the snapshot in module config for the next UI load.
+
+        Returns:
+            dict: SDK info
+        """
+        info = self.__read_pico_sdk_info()
+        if isinstance(info, dict):
+            info["pinned_version"] = self.PICO_SDK_VERSION
+        saved = self.__save_pico_sdk_status(info)
+        if saved is not None:
+            saved["pinned_version"] = self.PICO_SDK_VERSION
+            return saved
+        return info
 
     def pico_sdk_install(self):
-        """Install Pico SDK (streamed console output)."""
-        self.__start_firmware_task(
-            self.CLI_PICO_SDK_INSTALL_CMD % self.CLI,
-            "Installing Pico SDK. Please wait...",
+        """Install Pico SDK at the pinned ref (streamed console + step progress)."""
+        version = self.PICO_SDK_VERSION
+        self.__emit_pico_progress(
+            "starting",
+            "Starting Pico SDK install (%s)…" % version,
+            0,
+            4,
+            done=False,
         )
-        return {"started": True}
+        self.__start_firmware_task(
+            self.CLI_PICO_SDK_INSTALL_CMD % (self.CLI, version),
+            "Installing Pico SDK %s (often 10+ minutes). Follow steps + console below…"
+            % version,
+            kind="pico_sdk",
+        )
+        return {"started": True, "version": version}
 
     def pico_sdk_update(self):
-        """Update Pico SDK (streamed console output)."""
-        self.__start_firmware_task(
-            self.CLI_PICO_SDK_UPDATE_CMD % self.CLI,
-            "Updating Pico SDK. Please wait...",
+        """Update Pico SDK to the pinned ref (streamed console + step progress)."""
+        version = self.PICO_SDK_VERSION
+        self.__emit_pico_progress(
+            "starting",
+            "Starting Pico SDK update to %s…" % version,
+            0,
+            4,
+            done=False,
         )
-        return {"started": True}
+        self.__start_firmware_task(
+            self.CLI_PICO_SDK_UPDATE_CMD % (self.CLI, version),
+            "Updating Pico SDK to %s. Follow steps + console below…" % version,
+            kind="pico_sdk",
+        )
+        return {"started": True, "version": version}
 
     def pico_sdk_uninstall(self):
         """
@@ -1248,11 +1769,14 @@ class Developer(CleepModule):
                 "Unable to uninstall Pico SDK: %s"
                 % ("\n".join(result.get("stderr") or []) or "cli error")
             )
-        raw = "".join(filter(Developer.valid_json, result.get("stdout") or []))
         try:
-            return json.loads(raw) if raw else {"installed": False}
-        except Exception as error:
-            raise CommandError("Invalid Pico SDK uninstall JSON") from error
+            info = self.__parse_cli_json(
+                result.get("stdout"), "Invalid Pico SDK uninstall JSON"
+            )
+        except CommandError:
+            info = {"installed": False}
+        self.__save_pico_sdk_status(info)
+        return info if isinstance(info, dict) else {"installed": False}
 
     def pico_firmware_status(self, module_name):
         """
@@ -1280,11 +1804,9 @@ class Developer(CleepModule):
                 "count": firmwares.get("count", 0),
                 "cli_error": "\n".join(result.get("stderr") or []) or None,
             }
-        raw = "".join(filter(Developer.valid_json, result.get("stdout") or []))
-        try:
-            return json.loads(raw)
-        except Exception as error:
-            raise CommandError("Invalid pico status JSON") from error
+        return self.__parse_cli_json(
+            result.get("stdout"), "Invalid pico status JSON"
+        )
 
     def pico_firmware_build(self, module_name, firmware=None):
         """
@@ -1304,3 +1826,88 @@ class Developer(CleepModule):
             started = "Building all UF2 firmwares. Please wait..."
         self.__start_firmware_task(cmd, started)
         return {"started": True}
+
+    def pico_firmware_flash(self, module_name, firmware):
+        """
+        Package one firmware and offer it to CleepDesktop for flashing.
+
+        Builds zip+manifest under ``APP_FIRMWARE_ROOT/<module>/``, then emits
+        ``update.module.firmware`` (propagated). Desktop downloads via
+        ``/firmware/...`` and opens Flash Pico — the Pico must be plugged into
+        the PC running CleepDesktop.
+
+        Args:
+            module_name (str): module name
+            firmware (str): firmware folder slug under ``firmwares/``
+
+        Returns:
+            dict: published firmware descriptor (id, hash, urls, …)
+        """
+        if not module_name:
+            raise MissingParameter('Parameter "module_name" is missing')
+        if not firmware:
+            raise MissingParameter('Parameter "firmware" is missing')
+
+        source_dir = os.path.join(
+            self.MODULES_SRC, module_name, "firmwares", firmware
+        )
+        if not os.path.isdir(source_dir):
+            raise InvalidParameter(
+                'Firmware "%s" not found under firmwares/ for module "%s"'
+                % (firmware, module_name)
+            )
+
+        try:
+            from cleep.libs.internals.firmware_manifest import (
+                FirmwareManifestError,
+                build_firmware_package,
+            )
+        except ImportError as error:
+            raise CommandError(
+                "Unable to import firmware_manifest (is Cleep core available?)"
+            ) from error
+
+        output_dir = os.path.join(CleepModule.APP_FIRMWARE_ROOT, module_name)
+        try:
+            os.makedirs(output_dir, exist_ok=True)
+            built = build_firmware_package(source_dir, output_dir)
+        except FirmwareManifestError as error:
+            raise CommandError(str(error)) from error
+        except OSError as error:
+            raise CommandError(
+                "Unable to publish firmware package: %s" % error
+            ) from error
+
+        data = built.get("data") or {}
+        firmware_id = built["id"]
+        version = data.get("version")
+        kind = data.get("kind") or "uf2"
+        requires_bootsel = kind not in ("micropython", "micropython-app")
+        descriptor = {
+            "id": firmware_id,
+            "hash": data["hash"],
+            "name": data.get("name") or firmware,
+            "app": data.get("app") or module_name,
+            "version": version,
+            "firmware_version": version,
+            "kind": kind,
+            "date": data.get("date"),
+            "targets": data.get("targets") or [],
+            "requires_bootsel": data.get("requires_bootsel", requires_bootsel),
+            "description": data.get("description"),
+            "urls": {
+                "zip": "/firmware/%s/%s.zip" % (module_name, firmware_id),
+                "manifest": "/firmware/%s/%s.manifest"
+                % (module_name, firmware_id),
+            },
+        }
+
+        self.module_firmware_event.send(
+            params={"module": module_name, "firmwares": [descriptor]}
+        )
+        self.logger.info(
+            'Offered firmware "%s" (%s) to CleepDesktop for flash',
+            firmware,
+            firmware_id,
+        )
+        return descriptor

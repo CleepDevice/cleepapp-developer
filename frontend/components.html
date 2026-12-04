@@ -1,7 +1,8 @@
 <div layout="column" class="components-showcase" ng-cloak>
-    <!-- No md-dynamic-height: it under-measures tall catalogs (layout-fill viewers)
-         and md-tabs { overflow:hidden } then clips the rest (config-time unreachable). -->
-    <md-tabs md-border-bottom>
+    <!-- Same as config-tabs / developer page: md-dynamic-height keeps Material's
+         absolute panels + slide animation, and sizes the wrapper to the active tab.
+         layout-fill viewers get an explicit height in components.css so measurement stays accurate. -->
+    <md-tabs md-dynamic-height md-border-bottom>
         <!-- Config -->
         <md-tab label="Config">
             <md-content class="md-padding">
@@ -293,6 +294,39 @@
 
                 <md-card class="components-catalog-card">
                     <div class="components-catalog-card-header" layout="row" layout-align="start center">
+                        <cl-icon cl-icon="feature-search-outline" cl-class="icon-md"></cl-icon>
+                        <span flex class="md-title">config-picker</span>
+                        <md-button class="md-primary md-raised cl-button-sm" ng-click="$ctrl.toggleDoc('config-picker')">
+                            <cl-icon cl-icon="{{ $ctrl.docBtnIcon('config-picker') }}"></cl-icon>
+                            {{ $ctrl.docBtnLabel('config-picker') }}
+                        </md-button>
+                    </div>
+                    <md-card-content>
+                        <components-doc-panel open="$ctrl.isDocOpen('config-picker')" doc="$ctrl.docs['config-picker']"></components-doc-panel>
+                        <div class="components-variant">Primary</div>
+                        <config-picker
+                            cl-title="Firmware" cl-subtitle="Pick a cached package"
+                            cl-icon="chip"
+                            cl-value="$ctrl.pickerValue"
+                            cl-placeholder="No firmware selected"
+                            cl-btn-icon="feature-search-outline"
+                            cl-btn-style="primary"
+                            cl-click="$ctrl.onPickFirmware()"
+                        ></config-picker>
+                        <div class="components-variant">Accent / empty</div>
+                        <config-picker
+                            cl-title="Target device"
+                            cl-icon="usb"
+                            cl-placeholder="No device selected"
+                            cl-btn-icon="feature-search-outline"
+                            cl-btn-style="accent"
+                            cl-click="$ctrl.onPickDevice()"
+                        ></config-picker>
+                    </md-card-content>
+                </md-card>
+
+                <md-card class="components-catalog-card">
+                    <div class="components-catalog-card-header" layout="row" layout-align="start center">
                         <cl-icon cl-icon="format-list-bulleted" cl-class="icon-md"></cl-icon>
                         <span flex class="md-title">config-list</span>
                         <md-button class="md-primary md-raised cl-button-sm" ng-click="$ctrl.toggleDoc('config-list')">
@@ -516,6 +550,26 @@
                             cl-title="Command output"
                             cl-text="{{ $ctrl.viewerText }}"
                         ></config-text-viewer>
+                    </md-card-content>
+                </md-card>
+
+                <md-card class="components-catalog-card">
+                    <div class="components-catalog-card-header" layout="row" layout-align="start center">
+                        <cl-icon cl-icon="console" cl-class="icon-md"></cl-icon>
+                        <span flex class="md-title">config-console</span>
+                        <md-button class="md-primary md-raised cl-button-sm" ng-click="$ctrl.toggleDoc('config-console')">
+                            <cl-icon cl-icon="{{ $ctrl.docBtnIcon('config-console') }}"></cl-icon>
+                            {{ $ctrl.docBtnLabel('config-console') }}
+                        </md-button>
+                    </div>
+                    <md-card-content>
+                        <components-doc-panel open="$ctrl.isDocOpen('config-console')" doc="$ctrl.docs['config-console']"></components-doc-panel>
+                        <config-console
+                            style="height: 220px;"
+                            cl-title="Build log"
+                            cl-text="{{ $ctrl.viewerText }}"
+                            cl-filename="showcase-console.log"
+                        ></config-console>
                     </md-card-content>
                 </md-card>
 

@@ -2,17 +2,39 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Release Download: do not treat browser download as a Promise (cancel/error left `loading` stuck and all buttons disabled)
+
 ### Changed
 
-- Create-app dialog: 780×600 (fits Name step / four tabs; not 70vh empty); raised Cancel/Back; space between Back and Next
+- Firmware tab: one `config-buttons` row per firmware (folder + UF2/MicroPython, status subtitle, Build + Flash); drop Build all and config-list
+- Firmware tab: single header banner for all errors/warnings (disk, tools, UF2 status); SDK Install/Update/Uninstall locked during UF2 build
+- Release analyze: show firmwares as a config comment count; Build only builds; separate Download; Publish (Desktop embed) emits `developer.publish.request`
+
+### Added
+
+- Firmware Flash: package slug under `APP_FIRMWARE_ROOT` and emit `update.module.firmware` so CleepDesktop can download and Flash Pico
+- Firmware rows show board + version next to the slug (`hello_cleep (UF2 · pico_w · v0.1.0)`)
+- `publish_application` + `developer.publish.request` for CleepDesktop market / Discord interest flow
+
+### Changed
+
+- Require `cleepcli==1.49.8` (incremental Pico builds via `.build/cmake-env.json`)
+- Firmware tab: UF2 section first, then “Pico UF2 compilation tools”; Install / Update / Uninstall share one `config-buttons` row
+- Tools status: `ready` / `incomplete` / `not installed` (no misleading “installed” when apt tools missing); disk alerts as error/warning notes only
+- Persist last Pico SDK status in `developer.conf` (`picosdk`) so Firmware tab buttons/status work without Refresh
+- Pin Pico SDK to `2.1.1` (`PICO_SDK_VERSION`); install/update pass `--version` to cleep-cli (no more tracking `master`)
+- Firmware console: larger RPC batches + 0.5s flush + drop git/apt percent noise (avoids long-poll queue overflow)
+- Create-app dialog: 860×600 (five tabs: Base / Usage / Infos / Companion / Build); raised Cancel/Back; space between Back and Next
 - Install scripts: `postinst.json` / `postuninst.json` (pip only); drop legacy `postinst.sh` / `postuninst.sh`
-- Require `cleepcli==1.49.4` (modcreate wizard options + `watchsvc start --skip-catchup`)
-- Create-app wizard (name, type, firmware, build) replaces the inline name field
+- Create-app wizard (base, usage, infos, companion, build) replaces the inline name field
 - Create-app wizard uses `config-tabs` / `config-select` / `config-comment` (no custom step bar or type radios)
 - Create-app wizard: `config-tabs` fills the dialog content area; lock-ahead via `cl-disabled-tabs`
 - Components showcase groups each component in an `md-card` (instead of `config-section` headers)
 - Move CleepDesktop tip above the app selector; friendlier wording; hide the tip when already embedded in Desktop
-- Tabs: Firmware, Tests, Documentation, Breaking changes, Release, Guidelines, Helpers (restore doc/breaking tabs; Quality → Tests; Develop → Guidelines; Helpers last)
+- Tabs order: Release, Tests, Documentation, Breaking changes, Firmware, Helpers, Guidelines
+- Helpers: create-app wizard + clear Cleep logs + sync core sources (no section header)
 - Boot `coreget` only when `/root/cleep-dev` is missing (no pull every start — avoids overwriting Desktop-synced sources)
 - Guidelines: Pico wiki link; drop Develop Pico shortcut section
 - Firmware console is a fixed-height `<pre>` (scroll only when output overflows); drop SDK info note
@@ -21,16 +43,28 @@
 - Pico firmwares Analyze checks `firmwares/<slug>/` author sources + UF2 freshness; Release Build blocked until UF2 is built (Firmware tab)
 - Rewrite Pico wiki draft: sources-only UF2 (CMake), Firmware tab / `pico build`, kinds `uf2` / `micropython`; list all allowed `targets`
 - Create-app Build step: always-visible progress under the ready card; error/success notes below; success asks to restart Cleep and refreshes the system need-restart toolbar
+- Analyze RPC timeout raised to 90s; CLI check soft-fail keeps JSON reports when exit ≠ 0 (same idea as breaking changes)
+- Analyze report: summary note (error/warning/success); flat section titles (`Backend warnings`, `Changelog errors`, …); Unreleased / missing / mismatched version counted as Changelog errors; single Build blocked note while errors remain
+- Analyze firmwares: per-slug content checks (manifest, layout, `app` = module); drop empty “no firmwares” note; UF2 sources must include C/C++ (core `validate_source_layout`)
 
 ### Added
 
+- Create-app wizard Usage step: optional Dependencies multi-select (installed non-core apps → `MODULE_DEPS` via `modcreate --dep`)
+- Create-app wizard Infos step: short/long description + website URL (`MODULE_DESCRIPTION` / `MODULE_LONGDESCRIPTION` / `MODULE_URLSITE`)
+- Create-app wizard Companion step: choose UF2 (C/C++) or MicroPython companion (`modcreate --firmware`)
+- Firmware tab: Pico SDK install/update step progress bar + streamed apt/git console (`developer.pico.progress`)
+- Firmware tab: `config-console` (follow / top / bottom / download) + disk-space guard before Pico SDK install
 - Application creation assistant modal with category, tags, core base class and optional Pico firmware skeleton
 - Firmware tab: Pico SDK install/update/uninstall + UF2 build with streamed console (`developer.firmware.output`)
 - Helpers tab: manual “Sync core sources from Cleep repository” (`sync_core_sources` / cleep-cli coreget) with overwrite warning
 - Draft wiki page for Pico firmwares (`docs/wiki-raspberry-pi-pico.md`) to paste on [Cleep wiki — Raspberry Pi Pico](https://github.com/CleepDevice/cleep/wiki/Raspberry-pi-Pico)
+- Analyze (Release): step progress via `developer.check.progress` + in-page `config-progress` (no bottom loading toast)
 
 ### Fixed
 
+- Pico SDK install end: no longer sets global `loading` (all buttons stayed disabled) while refreshing status; cap console lines; dedupe done progress
+- Pico SDK status/info JSON parse (pretty-printed CLI output broke Refresh)
+- Components showcase: restore `md-dynamic-height` (same as developer `config-tabs`) so tab slide animation works without the vertical offset from `position:static` panels
 - Create-app wizard shows the real failure reason (e.g. module already exists) instead of “check Cleep logs”
 - Create-app resumes `cleep-watch` with `watchsvc start --skip-catchup` so catch-up does not restart Cleep and kill the dialog (manual restart via Close)
 - Documentation check: warnings were rendered as Errors (red) instead of Warnings

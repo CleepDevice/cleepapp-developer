@@ -1,12 +1,13 @@
 /*
  * Wizard dialog: sized for the Name step (densest form) without the old 70vh
  * empty pane. cl-fill keeps a stable height across tabs; scroll if Build grows.
+ * Sized for the Base step (densest form); five tabs: Base / Usage / Infos / Companion / Build.
  */
 md-dialog.developer-create-wizard {
     display: flex;
     flex-direction: column;
-    max-width: 780px;
-    width: 92vw;
+    max-width: 860px;
+    width: 94vw;
     height: 600px;
     max-height: 85vh;
 }
@@ -59,16 +60,25 @@ md-dialog.developer-create-wizard .developer-create-progress {
     min-height: 72px;
 }
 
+.developer-analyze-progress {
+    margin: 8px 0 16px;
+}
+
 /* Freeze viewer size in the page; scroll happens inside the component. */
-config-text-viewer {
+config-text-viewer,
+config-console {
     height: 360px;
     margin-bottom: 16px;
 }
 
 config-text-viewer.developer-docs-viewer,
-config-text-viewer.developer-breaking-viewer,
-config-text-viewer.developer-tests-viewer {
+config-text-viewer.developer-breaking-viewer {
     height: 520px;
+}
+
+config-console.developer-firmware-console,
+config-console.developer-tests-console {
+    height: 420px;
 }
 
 .pre-output {

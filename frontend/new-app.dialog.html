@@ -13,7 +13,7 @@
                 cl-sync-url="false"
                 cl-fill
             >
-                <config-tab cl-id="name" cl-label="Name" cl-icon="form-textbox">
+                <config-tab cl-id="base" cl-label="Base" cl-icon="form-textbox">
                     <config-text
                         cl-title="Application name"
                         cl-subtitle="Lowercase letters and digits only, at least 3 characters, must start with a letter"
@@ -41,7 +41,7 @@
                     ></config-chips>
                 </config-tab>
 
-                <config-tab cl-id="type" cl-label="Type" cl-icon="puzzle">
+                <config-tab cl-id="usage" cl-label="Usage" cl-icon="puzzle">
                     <config-select
                         cl-title="Application type"
                         cl-subtitle="Core base class for the generated module"
@@ -53,19 +53,45 @@
                         cl-icon="{{ developerCtl.wizardBaseClassIcon() }}"
                         cl-note="{{ developerCtl.wizardBaseClassDescription() }}"
                     ></config-note>
+                    <config-select
+                        cl-title="Dependencies"
+                        cl-subtitle="Optional. Select other apps installed on this device that yours needs at runtime"
+                        cl-options="developerCtl.wizardDepOptions"
+                        cl-model="developerCtl.wizard.deps"
+                        cl-empty="No non-core apps installed"
+                        cl-no-select-all="true"
+                    ></config-select>
                 </config-tab>
 
-                <config-tab cl-id="firmware" cl-label="Firmware" cl-icon="chip">
-                    <config-note
-                        cl-type="info"
-                        cl-icon="chip"
-                        cl-note="A Pico firmware is an optional electronic companion for your app (sensors, LEDs, custom boards). Sources live under firmwares/ and are built from the Firmware tab, then flashed from CleepDesktop."
-                    ></config-note>
-                    <config-checkbox
-                        cl-title="Add a Pico firmware skeleton"
-                        cl-subtitle="Creates firmwares/&lt;app&gt;/ with CMakeLists.txt, main.c and firmware.manifest (UF2)"
-                        cl-model="developerCtl.wizard.withFirmware"
-                    ></config-checkbox>
+                <config-tab cl-id="infos" cl-label="Infos" cl-icon="card-text-outline">
+                    <config-text
+                        cl-title="Short description"
+                        cl-subtitle="One-line summary shown in the market list"
+                        cl-model="developerCtl.wizard.description"
+                        cl-placeholder="TODO"
+                    ></config-text>
+                    <config-text
+                        cl-title="Long description"
+                        cl-subtitle="Longer text for the market application page"
+                        cl-model="developerCtl.wizard.longDescription"
+                        cl-placeholder="TODO"
+                    ></config-text>
+                    <config-text
+                        cl-title="Website"
+                        cl-subtitle="Main URL: GitHub repository or service homepage"
+                        cl-model="developerCtl.wizard.url"
+                        cl-placeholder="https://"
+                    ></config-text>
+                </config-tab>
+
+                <config-tab cl-id="companion" cl-label="Companion" cl-icon="chip">
+                    <config-select
+                        cl-title="Companion firmware"
+                        cl-subtitle="Optional Pico companion under firmwares/&lt;app&gt;/"
+                        cl-options="developerCtl.wizardFirmwareOptions"
+                        cl-model="developerCtl.wizard.firmware"
+                        cl-empty="None"
+                    ></config-select>
                 </config-tab>
 
                 <config-tab cl-id="build" cl-label="Build" cl-icon="hammer">
@@ -73,7 +99,7 @@
                         ng-if="!developerCtl.wizard.created"
                         cl-type="info"
                         cl-icon="information"
-                        cl-note="Ready to create <b>{{ developerCtl.wizardNormalizedName() }}</b> ({{ developerCtl.wizard.baseClass }}, {{ developerCtl.wizard.category }}{{ developerCtl.wizard.withFirmware ? ', with firmware' : '' }}). Click the <b>Create application</b> button below."
+                        cl-note="Ready to create <b>{{ developerCtl.wizardNormalizedName() }}</b> ({{ developerCtl.wizard.baseClass }}, {{ developerCtl.wizard.category }}, deps: {{ developerCtl.wizardDepsSummary() }}{{ developerCtl.wizard.firmware ? ', firmware: ' + developerCtl.wizard.firmware : '' }}). Click the <b>Create application</b> button below."
                     ></config-note>
 
                     <!-- Always mounted: idle bar at 0%, indeterminate while creating, 100% when done/failed -->
@@ -123,7 +149,7 @@
             <span flex></span>
             <md-button
                 class="md-raised"
-                ng-if="developerCtl.wizard.tab !== 'name' && !developerCtl.wizard.created"
+                ng-if="developerCtl.wizard.tab !== 'base' && !developerCtl.wizard.created"
                 ng-click="developerCtl.wizardPrev()"
                 ng-disabled="developerCtl.wizard.creating"
             >Back</md-button>
