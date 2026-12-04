@@ -513,6 +513,10 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
      * before the quiet period ends and rsync runs.
      */
     $rootScope.$on('developer.sync.started', function() {
+        // blockUI start/stop is refcounted — ignore duplicate started events.
+        if (self.syncInProgress) {
+            return;
+        }
         self.syncInProgress = true;
         blockUI.start({
             message: 'Synchronizing sources...',

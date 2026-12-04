@@ -1,15 +1,15 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 
-import os
-import re
 import inspect
 import json
+import os
+import re
 import time
-from cleep.core import CleepModule
-from cleep.libs.internals.console import Console, EndlessConsole
-from cleep.exception import CommandError, MissingParameter, InvalidParameter
 
+from cleep.core import CleepModule
+from cleep.exception import CommandError, InvalidParameter, MissingParameter
+from cleep.libs.internals.console import Console, EndlessConsole
 
 __all__ = ["Developer"]
 
@@ -67,9 +67,7 @@ class Developer(CleepModule):
     # one-event-per-line storms.
     FIRMWARE_FLUSH_INTERVAL_S = 0.5
     # cleep-cli pico sdk install/update step markers (stdout)
-    PICO_STEP_RE = re.compile(
-        r"^CLEEP_PICO_STEP:(\d+)/(\d+):([^:]+):(.*)$"
-    )
+    PICO_STEP_RE = re.compile(r"^CLEEP_PICO_STEP:(\d+)/(\d+):([^:]+):(.*)$")
     # Drop git/apt percent redraws that survived quiet CLI flags (and other tools).
     CONSOLE_NOISE_RE = re.compile(
         r"(?:"
@@ -100,7 +98,6 @@ class Developer(CleepModule):
         "Couldn't import C tracer",
     )
     CLI_TESTS_COV_CMD = '%s modtestscov --module "%s" --missing'
-    CLI_NEW_APPLICATION_CMD = '%s modcreate --module "%s"'
     APP_BASE_CLASSES = (
         "CleepModule",
         "CleepResources",
@@ -169,6 +166,9 @@ class Developer(CleepModule):
         self.__firmware_last_flush = 0.0
         self.__pico_progress_terminal = False
         self.__module_in_dev = None
+        # Own one enable_write/disable_write pair for development RO remount.
+        # Re-selecting apps must not bump the filesystem write refcount.
+        self.__rw_enabled_for_dev = False
         self.__rw_enabled_during_configure = False
 
         # events
@@ -204,7 +204,7 @@ class Developer(CleepModule):
                 'Module "%s" is in development, disable RO feature',
                 self.__module_in_dev,
             )
-            self.cleep_filesystem.enable_write(root=True, boot=True)
+            self.__enable_dev_write()
             self.__rw_enabled_during_configure = True
 
         # add dummy device
@@ -217,7 +217,7 @@ class Developer(CleepModule):
         # store device uuids for events
         devices = self.get_module_devices()
         self.logger.debug("devices: %s", devices)
-        for (device_uuid, device) in devices.items():
+        for device_uuid, device in devices.items():
             if device["type"] == "developer":
                 self.__developer_uuid = device_uuid
 
@@ -234,7 +234,7 @@ class Developer(CleepModule):
                 'Module "%s" is in development, disable RO feature',
                 self.__module_in_dev,
             )
-            self.cleep_filesystem.enable_write(root=True, boot=True)
+            self.__enable_dev_write()
         # Belt-and-suspenders if configure raced, then durable watch.
         self.__enable_dev_frontend_nocache(restart_ui=False)
         self.__uninstall_legacy_remotedev()
@@ -273,9 +273,7 @@ class Developer(CleepModule):
         except Exception:
             self.logger.exception("Unable to disable frontend static cache")
             # Fallback via bus once inventory is reachable
-            resp = self.send_command(
-                "set_rpc_cache_control", "inventory", {"cache_enabled": False}
-            )
+            resp = self.send_command("set_rpc_cache_control", "inventory", {"cache_enabled": False})
             if not resp or resp.error:
                 self.logger.error(
                     "Unable to disable frontend static cache via inventory: %s",
@@ -365,7 +363,10 @@ class Developer(CleepModule):
         Drop the old remotedev package if still present (replaced by cleep-cli).
         """
         console = Console()
-        console.command("python3 -m pip uninstall -y remotedev")
+        console.command(
+            ["python3", "-m", "pip", "uninstall", "-y", "remotedev"],
+            timeout=60.0,
+        )
 
     def __ensure_core_repo(self):
         """
@@ -404,9 +405,7 @@ class Developer(CleepModule):
         self.logger.info("Syncing core sources via cleep-cli coreget")
         res = console.command(self.CLI_COREGET_CMD, timeout=300.0)
         if res.get("returncode", 1) != 0:
-            msg = self.__cli_failure_message(
-                res, "Failed to sync core sources from the Cleep repository"
-            )
+            msg = self.__cli_failure_message(res, "Failed to sync core sources from the Cleep repository")
             self.logger.error("coreget failed: %s", msg)
             raise CommandError(msg)
         return True
@@ -429,9 +428,7 @@ class Developer(CleepModule):
                 Default False: catch-up runs on ExecStart.
         """
         if skip_catchup:
-            self.logger.info(
-                "Starting cleep-watch via cleep-cli (skip catch-up)"
-            )
+            self.logger.info("Starting cleep-watch via cleep-cli (skip catch-up)")
             start = self.__watchsvc("start", extra_args="--skip-catchup")
         else:
             self.logger.info("Starting cleep-watch via cleep-cli")
@@ -502,6 +499,20 @@ class Developer(CleepModule):
         self.logger.debug("Sending sync failed event to frontend")
         self.sync_failed_event.send(to="rpc")
 
+    def __enable_dev_write(self):
+        """Enable root+boot write once for the current development session."""
+        if self.__rw_enabled_for_dev:
+            return
+        self.cleep_filesystem.enable_write(root=True, boot=True)
+        self.__rw_enabled_for_dev = True
+
+    def __disable_dev_write(self):
+        """Disable root+boot write if this module enabled it."""
+        if not self.__rw_enabled_for_dev:
+            return
+        self.cleep_filesystem.disable_write(root=True, boot=True)
+        self.__rw_enabled_for_dev = False
+
     def select_application_for_development(self, module_name):
         """
         Select application for development. It save in config the module, and enable debug.
@@ -519,17 +530,16 @@ class Developer(CleepModule):
 
         # save new module in dev
         self._set_config_field("moduleindev", module_name)
+        self.__module_in_dev = module_name
 
-        # enable or disable dev mode
+        # enable or disable dev mode (single RW remount ownership)
         if module_name:
             self.__set_module_debug(module_name, True)
-            self.logger.info(
-                'Application "%s" is in development, disable RO feature', module_name
-            )
-            self.cleep_filesystem.enable_write(root=True, boot=True)
+            self.logger.info('Application "%s" is in development, disable RO feature', module_name)
+            self.__enable_dev_write()
         else:
             self.logger.info("No application in development, enable RO feature")
-            self.cleep_filesystem.disable_write(root=True, boot=True)
+            self.__disable_dev_write()
 
     def __set_module_debug(self, module_name, debug):
         """
@@ -600,48 +610,56 @@ class Developer(CleepModule):
 
         self.__stop_watch_service()
 
-        cmd = self.CLI_NEW_APPLICATION_CMD % (self.CLI, module_name)
-        cmd += ' --base-class "%s" --category "%s"' % (base_class, category)
+        # Argv list (not a shell string) so user text cannot break quoting.
+        cmd = [
+            self.CLI,
+            "modcreate",
+            "--module",
+            module_name,
+            "--base-class",
+            base_class,
+            "--category",
+            category,
+        ]
         for tag in tags or []:
             tag = str(tag).strip()
             if tag:
-                cmd += ' --tag "%s"' % tag.replace('"', "")
+                cmd.extend(["--tag", tag])
+        seen_deps = set()
         for dep in deps or []:
             dep = re.sub(r"[^0-9a-zA-Z]+", "", str(dep)).lstrip("0123456789").lower()
-            if dep and dep != module_name:
-                cmd += ' --dep "%s"' % dep
+            if dep and dep != module_name and dep not in seen_deps:
+                seen_deps.add(dep)
+                cmd.extend(["--dep", dep])
         description = str(description or "").strip()
         if description:
-            cmd += ' --description "%s"' % description.replace('"', "")
+            cmd.extend(["--description", description])
         long_description = str(long_description or "").strip()
         if long_description:
-            cmd += ' --long-description "%s"' % long_description.replace('"', "")
+            cmd.extend(["--long-description", long_description])
         url = str(url or "").strip()
         if url:
-            cmd += ' --url "%s"' % url.replace('"', "")
+            cmd.extend(["--url", url])
         if firmware:
-            cmd += ' --firmware "%s"' % firmware
+            cmd.extend(["--firmware", firmware])
         self.logger.debug("Create app cmd: %s", cmd)
 
         try:
             console = Console()
             res = console.command(cmd, 30.0)
-            self.logger.info(
-                "Create app cmd result: %s %s", res["stdout"], res["stderr"]
-            )
+            self.logger.info("Create app cmd result: %s %s", res["stdout"], res["stderr"])
             if res["returncode"] != 0:
-                msg = self.__cli_failure_message(
-                    res, 'Failed to create application "%s"' % module_name
-                )
+                msg = self.__cli_failure_message(res, 'Failed to create application "%s"' % module_name)
                 self.logger.error("Create app failed: modcreate: %s", msg)
                 raise CommandError(msg)
 
-            # sync new app content
-            sync_res = console.command(self.CLI_SYNC_MODULE_CMD % module_name)
+            # sync new app content (rsync can exceed Console default 2s)
+            sync_res = console.command(
+                [self.CLI, "modsync", "--module=%s" % module_name],
+                timeout=60.0,
+            )
             if sync_res["returncode"] != 0:
-                msg = self.__cli_failure_message(
-                    sync_res, 'Failed to sync application "%s"' % module_name
-                )
+                msg = self.__cli_failure_message(sync_res, 'Failed to sync application "%s"' % module_name)
                 self.logger.error("Create app failed: modsync: %s", msg)
                 raise CommandError(msg)
 
@@ -652,18 +670,14 @@ class Developer(CleepModule):
                 {"module_name": module_name},
             )
             if resp.error:
-                msg = resp.message or (
-                    'Failed to register application "%s"' % module_name
-                )
+                msg = resp.message or ('Failed to register application "%s"' % module_name)
                 self.logger.error("Create app failed: register: %s", msg)
                 raise CommandError(msg)
 
         except CommandError:
             raise
         except Exception as error:
-            raise CommandError(
-                str(error) or "Error during application creation."
-            ) from error
+            raise CommandError(str(error) or "Error during application creation.") from error
 
         finally:
             # Resume watcher without catch-up: modsync already applied files;
@@ -685,6 +699,7 @@ class Developer(CleepModule):
         Returns:
             str: error message for the UI
         """
+
         def _lines(key):
             value = (result or {}).get(key)
             if isinstance(value, (list, tuple)):
@@ -733,9 +748,7 @@ class Developer(CleepModule):
         """
         console = Console()
         res = console.command(command, timeout)
-        self.logger.debug(
-            'Cli command "%s" output: %s | %s', command, res["stdout"], res["stderr"]
-        )
+        self.logger.debug('Cli command "%s" output: %s | %s', command, res["stdout"], res["stderr"])
 
         try:
             valid_json = filter(Developer.valid_json, res["stdout"])
@@ -757,9 +770,7 @@ class Developer(CleepModule):
                     "warnings": [],
                 }
             self.logger.exception('Error parsing command "%s" output', command)
-            raise CommandError(
-                "Error parsing check result. Check Cleep logs"
-            ) from error
+            raise CommandError("Error parsing check result. Check Cleep logs") from error
 
     def __emit_check_progress(self, step, label, index, total):
         """
@@ -851,10 +862,7 @@ class Developer(CleepModule):
         try:
             fw = self.__import_firmware_manifest()
         except ImportError:
-            out["errors"].append(
-                "Unable to import cleep.libs.internals.firmware_manifest "
-                "(is Cleep core available?)"
-            )
+            out["errors"].append("Unable to import cleep.libs.internals.firmware_manifest " "(is Cleep core available?)")
             out["uf2_ready"] = False
             out["uf2_blocking"] = ["firmware_manifest unavailable"]
             return out
@@ -881,20 +889,14 @@ class Developer(CleepModule):
                     continue
                 if entry in (".gitkeep", dist_dir, build_dir):
                     continue
-                out["errors"].append(
-                    'Unexpected file in firmwares/: "%s" '
-                    "(use one folder per firmware)" % entry
-                )
+                out["errors"].append('Unexpected file in firmwares/: "%s" ' "(use one folder per firmware)" % entry)
                 continue
             if entry.startswith(".") or entry in (dist_dir, build_dir):
                 continue
 
             slug_prefix = 'Firmware "%s": ' % entry
             if not slug_re.match(entry):
-                out["errors"].append(
-                    slug_prefix
-                    + "invalid folder name (use lowercase [a-z][a-z0-9_]*)"
-                )
+                out["errors"].append(slug_prefix + "invalid folder name (use lowercase [a-z][a-z0-9_]*)")
                 continue
 
             manifest_path = os.path.join(source_dir, author_manifest_name)
@@ -907,11 +909,7 @@ class Developer(CleepModule):
 
             manifest_app = (data.get("app") or "").strip()
             if manifest_app and manifest_app != module_name:
-                out["errors"].append(
-                    slug_prefix
-                    + 'manifest app "%s" must match module name "%s"'
-                    % (manifest_app, module_name)
-                )
+                out["errors"].append(slug_prefix + 'manifest app "%s" must match module name "%s"' % (manifest_app, module_name))
                 continue
 
             sources.append(
@@ -975,9 +973,7 @@ class Developer(CleepModule):
         out["uf2_blocking"] = blocking
         out["uf2_ready"] = len(blocking) == 0 and not out["errors"]
         if blocking:
-            out["warnings"].extend(
-                ["UF2 build required: %s" % msg for msg in blocking]
-            )
+            out["warnings"].extend(["UF2 build required: %s" % msg for msg in blocking])
         return out
 
     def __enrich_changelog_gate(self, changelog_result, backend_result):
@@ -996,22 +992,13 @@ class Developer(CleepModule):
         changelog_version = changelog_result.get("version")
 
         if changelog_result.get("unreleased"):
-            errors.append(
-                "Changelog top section is still Unreleased — publish a versioned "
-                "entry before build"
-            )
+            errors.append("Changelog top section is still Unreleased — publish a versioned " "entry before build")
         if not changelog_version:
-            errors.append(
-                "Could not read a version from the changelog top section "
-                "(expected keep-a-changelog ## [x.y.z])"
-            )
+            errors.append("Could not read a version from the changelog top section " "(expected keep-a-changelog ## [x.y.z])")
         elif not backend_version:
             errors.append("Could not read MODULE_VERSION from the backend check")
         elif changelog_version != backend_version:
-            errors.append(
-                'Changelog version "%s" does not match MODULE_VERSION "%s"'
-                % (changelog_version, backend_version)
-            )
+            errors.append('Changelog version "%s" does not match MODULE_VERSION "%s"' % (changelog_version, backend_version))
 
         changelog_result["errors"] = errors
         changelog_result["warnings"] = warnings
@@ -1030,9 +1017,7 @@ class Developer(CleepModule):
         # check parameters
         if module_name is None or len(module_name) == 0:
             raise MissingParameter('Parameter "module_name" is missing')
-        module_path = os.path.join(
-            self.cleep_path, "modules", module_name, module_name + ".py"
-        )
+        module_path = os.path.join(self.cleep_path, "modules", module_name, module_name + ".py")
         if not os.path.exists(module_path):
             raise InvalidParameter(f'Module "{module_name}" does not exist')
 
@@ -1125,9 +1110,7 @@ class Developer(CleepModule):
             self.__last_application_build = json.loads(res["stdout"][0])
         except Exception as error:
             self.logger.exception('Error parsing app build command "%s" output', cmd)
-            raise CommandError(
-                "Error building application. Check Cleep logs."
-            ) from error
+            raise CommandError("Error building application. Check Cleep logs.") from error
 
     def download_application(self):
         """
@@ -1173,9 +1156,7 @@ class Developer(CleepModule):
         if not version_str and self.__last_application_build:
             version_str = str(self.__last_application_build.get("version") or "")
 
-        self.publish_request_event.send(
-            params={"module": module_name, "version": version_str}
-        )
+        self.publish_request_event.send(params={"module": module_name, "version": version_str})
         self.logger.info(
             'Offered publish request for "%s" (%s) to CleepDesktop',
             module_name,
@@ -1191,9 +1172,7 @@ class Developer(CleepModule):
             stdout (list): stdout message
             stderr (list): stderr message
         """
-        message = (stdout if stdout is not None else "") + (
-            stderr if stderr is not None else ""
-        )
+        message = (stdout if stdout is not None else "") + (stderr if stderr is not None else "")
         if self.__is_coverage_ctracer_noise(message):
             self.logger.debug("Drop coverage C-tracer noise: %s", message)
             return
@@ -1230,14 +1209,10 @@ class Developer(CleepModule):
         self.__tests_task = None
 
         if return_code == 0:
-            self.tests_output_event.send(
-                params={"messages": "===== Done ====="}, to="rpc", render=False
-            )
+            self.tests_output_event.send(params={"messages": "===== Done ====="}, to="rpc", render=False)
         else:
             self.tests_output_event.send(
-                params={
-                    "messages": f"===== Tests execution crashes (return code: {return_code}) ====="
-                },
+                params={"messages": f"===== Tests execution crashes (return code: {return_code}) ====="},
                 to="rpc",
                 render=False,
             )
@@ -1254,9 +1229,7 @@ class Developer(CleepModule):
 
         cmd = self.CLI_TESTS_CMD % (self.CLI, module_name)
         self.logger.debug("Test cmd: %s", cmd)
-        self.__tests_task = EndlessConsole(
-            cmd, self.__tests_callback, self.__tests_end_callback
-        )
+        self.__tests_task = EndlessConsole(cmd, self.__tests_callback, self.__tests_end_callback)
         self.__tests_task.start()
         self.tests_output_event.send(
             params={"messages": "Tests execution started. Please wait..."},
@@ -1276,9 +1249,7 @@ class Developer(CleepModule):
 
         cmd = self.CLI_TESTS_COV_CMD % (self.CLI, module_name)
         self.logger.debug("Test cov cmd: %s", cmd)
-        self.__tests_task = EndlessConsole(
-            cmd, self.__tests_callback, self.__tests_end_callback
-        )
+        self.__tests_task = EndlessConsole(cmd, self.__tests_callback, self.__tests_end_callback)
         self.__tests_task.start()
 
     def __docs_callback(self, stdout, stderr):
@@ -1289,9 +1260,7 @@ class Developer(CleepModule):
             stdout (list): stdout message
             stderr (list): stderr message
         """
-        message = (stdout if stdout is not None else "") + (
-            stderr if stderr is not None else ""
-        )
+        message = (stdout if stdout is not None else "") + (stderr if stderr is not None else "")
         self.logger.debug('Receive docs cmd message: "%s"', message)
         self.__docs_buffer.append(message)
         # send every 10 lines to prevent bus from dropping messages
@@ -1337,9 +1306,7 @@ class Developer(CleepModule):
 
         cmd = self.CLI_API_DOC_CMD % (self.CLI, module_name)
         self.logger.debug("Doc generation cmd: %s", cmd)
-        self.__docs_task = EndlessConsole(
-            cmd, self.__docs_callback, self.__docs_end_callback
-        )
+        self.__docs_task = EndlessConsole(cmd, self.__docs_callback, self.__docs_end_callback)
         self.__docs_task.start()
         self.docs_output_event.send(
             params={"messages": "API documentation generation started. Please wait..."},
@@ -1371,7 +1338,7 @@ class Developer(CleepModule):
         cmd = self.CLI_API_DOC_ZIP_PATH_CMD % (self.CLI, module_name)
         self.logger.debug("Doc zip path cmd: %s", cmd)
         console = Console()
-        res = console.command(cmd)
+        res = console.command(cmd, timeout=15.0)
         if res["returncode"] != 0:
             raise CommandError("".join(res["stdout"]))
 
@@ -1399,7 +1366,7 @@ class Developer(CleepModule):
         console = Console()
 
         cmd = self.CLI_DOC_CMD % (self.CLI, module_name)
-        doc = console.command(cmd)
+        doc = console.command(cmd, timeout=60.0)
         self.logger.debug("Doc cmd %s response: %s", cmd, doc)
         doc_output = "".join(filter(Developer.valid_json, doc["stdout"]))
         if doc["returncode"] != 0:
@@ -1407,7 +1374,7 @@ class Developer(CleepModule):
             raise CommandError("Unable to generate doc")
 
         cmd = self.CLI_CHECK_DOC_CMD % (self.CLI, module_name)
-        check = console.command(cmd)
+        check = console.command(cmd, timeout=30.0)
         self.logger.debug("Check doc cmd %s response: %s", cmd, check)
         check_output = "".join(filter(Developer.valid_json, check["stdout"]))
         # modcheckdoc --json wraps results in {error, message, data}; UI expects data only
@@ -1449,9 +1416,7 @@ class Developer(CleepModule):
             breaking_json = json.loads(breaking_output)
         except Exception as error:
             self.logger.exception("Error parsing breaking changes output")
-            raise CommandError(
-                "Error parsing breaking changes result. Check Cleep logs"
-            ) from error
+            raise CommandError("Error parsing breaking changes result. Check Cleep logs") from error
 
         return {
             "errors": breaking_json.get("errors") or [],
@@ -1522,18 +1487,13 @@ class Developer(CleepModule):
         due = (
             force
             or len(self.__firmware_buffer) >= self.BUFFER_SIZE
-            or (
-                time.time() - self.__firmware_last_flush
-                >= self.FIRMWARE_FLUSH_INTERVAL_S
-            )
+            or (time.time() - self.__firmware_last_flush >= self.FIRMWARE_FLUSH_INTERVAL_S)
         )
         if due:
             self.__flush_firmware_buffer()
 
     def __firmware_callback(self, stdout, stderr):
-        message = (stdout if stdout is not None else "") + (
-            stderr if stderr is not None else ""
-        )
+        message = (stdout if stdout is not None else "") + (stderr if stderr is not None else "")
         # Split so step markers mid-chunk are still detected.
         lines = message.splitlines() or [message]
         console_lines = []
@@ -1546,9 +1506,7 @@ class Developer(CleepModule):
                 step_id = match.group(3)
                 label = match.group(4).strip()
                 done = step_id == "done"
-                self.__emit_pico_progress(
-                    step_id, label, index, total, done=done
-                )
+                self.__emit_pico_progress(step_id, label, index, total, done=done)
                 flush_now = True
                 # Keep markers out of the console; human === headers remain.
                 continue
@@ -1579,16 +1537,12 @@ class Developer(CleepModule):
                 self.__emit_pico_progress("failed", "Interrupted", 0, 0, done=False)
         elif return_code != 0:
             self.firmware_output_event.send(
-                params={
-                    "messages": "Firmware command failed (code %s)" % return_code
-                },
+                params={"messages": "Firmware command failed (code %s)" % return_code},
                 to="rpc",
                 render=False,
             )
             if task_kind == "pico_sdk":
-                self.__emit_pico_progress(
-                    "failed", "Failed (code %s)" % return_code, 0, 0, done=False
-                )
+                self.__emit_pico_progress("failed", "Failed (code %s)" % return_code, 0, 0, done=False)
         else:
             self.firmware_output_event.send(
                 params={"messages": "Firmware command completed successfully"},
@@ -1601,9 +1555,7 @@ class Developer(CleepModule):
                 try:
                     self.__save_pico_sdk_status(self.__read_pico_sdk_info())
                 except Exception:
-                    self.logger.exception(
-                        "Unable to persist Pico SDK status after install/update"
-                    )
+                    self.logger.exception("Unable to persist Pico SDK status after install/update")
         self.__firmware_task = None
         self.__firmware_task_kind = None
 
@@ -1615,9 +1567,7 @@ class Developer(CleepModule):
         self.__pico_progress_terminal = False
         self.__firmware_task_kind = kind
         self.logger.debug("Firmware cmd: %s", cmd)
-        self.__firmware_task = EndlessConsole(
-            cmd, self.__firmware_callback, self.__firmware_end_callback
-        )
+        self.__firmware_task = EndlessConsole(cmd, self.__firmware_callback, self.__firmware_end_callback)
         self.__firmware_task.start()
         self.firmware_output_event.send(
             params={"messages": started_message},
@@ -1656,13 +1606,8 @@ class Developer(CleepModule):
         cmd = self.CLI_PICO_SDK_INFO_CMD % self.CLI
         result = console.command(cmd, 30.0)
         if result.get("killed") or result.get("returncode") != 0:
-            raise CommandError(
-                "Unable to read Pico SDK info: %s"
-                % ("\n".join(result.get("stderr") or []) or "cli error")
-            )
-        return self.__parse_cli_json(
-            result.get("stdout"), "Invalid Pico SDK info JSON"
-        )
+            raise CommandError("Unable to read Pico SDK info: %s" % ("\n".join(result.get("stderr") or []) or "cli error"))
+        return self.__parse_cli_json(result.get("stdout"), "Invalid Pico SDK info JSON")
 
     @staticmethod
     def __parse_cli_json(stdout_lines, error_message):
@@ -1731,8 +1676,7 @@ class Developer(CleepModule):
         )
         self.__start_firmware_task(
             self.CLI_PICO_SDK_INSTALL_CMD % (self.CLI, version),
-            "Installing Pico SDK %s (often 10+ minutes). Follow steps + console below…"
-            % version,
+            "Installing Pico SDK %s (often 10+ minutes). Follow steps + console below…" % version,
             kind="pico_sdk",
         )
         return {"started": True, "version": version}
@@ -1765,14 +1709,9 @@ class Developer(CleepModule):
         cmd = self.CLI_PICO_SDK_UNINSTALL_CMD % self.CLI
         result = console.command(cmd, 60.0)
         if result.get("killed") or result.get("returncode") != 0:
-            raise CommandError(
-                "Unable to uninstall Pico SDK: %s"
-                % ("\n".join(result.get("stderr") or []) or "cli error")
-            )
+            raise CommandError("Unable to uninstall Pico SDK: %s" % ("\n".join(result.get("stderr") or []) or "cli error"))
         try:
-            info = self.__parse_cli_json(
-                result.get("stdout"), "Invalid Pico SDK uninstall JSON"
-            )
+            info = self.__parse_cli_json(result.get("stdout"), "Invalid Pico SDK uninstall JSON")
         except CommandError:
             info = {"installed": False}
         self.__save_pico_sdk_status(info)
@@ -1804,9 +1743,7 @@ class Developer(CleepModule):
                 "count": firmwares.get("count", 0),
                 "cli_error": "\n".join(result.get("stderr") or []) or None,
             }
-        return self.__parse_cli_json(
-            result.get("stdout"), "Invalid pico status JSON"
-        )
+        return self.__parse_cli_json(result.get("stdout"), "Invalid pico status JSON")
 
     def pico_firmware_build(self, module_name, firmware=None):
         """
@@ -1848,14 +1785,9 @@ class Developer(CleepModule):
         if not firmware:
             raise MissingParameter('Parameter "firmware" is missing')
 
-        source_dir = os.path.join(
-            self.MODULES_SRC, module_name, "firmwares", firmware
-        )
+        source_dir = os.path.join(self.MODULES_SRC, module_name, "firmwares", firmware)
         if not os.path.isdir(source_dir):
-            raise InvalidParameter(
-                'Firmware "%s" not found under firmwares/ for module "%s"'
-                % (firmware, module_name)
-            )
+            raise InvalidParameter('Firmware "%s" not found under firmwares/ for module "%s"' % (firmware, module_name))
 
         try:
             from cleep.libs.internals.firmware_manifest import (
@@ -1863,9 +1795,7 @@ class Developer(CleepModule):
                 build_firmware_package,
             )
         except ImportError as error:
-            raise CommandError(
-                "Unable to import firmware_manifest (is Cleep core available?)"
-            ) from error
+            raise CommandError("Unable to import firmware_manifest (is Cleep core available?)") from error
 
         output_dir = os.path.join(CleepModule.APP_FIRMWARE_ROOT, module_name)
         try:
@@ -1874,9 +1804,7 @@ class Developer(CleepModule):
         except FirmwareManifestError as error:
             raise CommandError(str(error)) from error
         except OSError as error:
-            raise CommandError(
-                "Unable to publish firmware package: %s" % error
-            ) from error
+            raise CommandError("Unable to publish firmware package: %s" % error) from error
 
         data = built.get("data") or {}
         firmware_id = built["id"]
@@ -1897,14 +1825,11 @@ class Developer(CleepModule):
             "description": data.get("description"),
             "urls": {
                 "zip": "/firmware/%s/%s.zip" % (module_name, firmware_id),
-                "manifest": "/firmware/%s/%s.manifest"
-                % (module_name, firmware_id),
+                "manifest": "/firmware/%s/%s.manifest" % (module_name, firmware_id),
             },
         }
 
-        self.module_firmware_event.send(
-            params={"module": module_name, "firmwares": [descriptor]}
-        )
+        self.module_firmware_event.send(params={"module": module_name, "firmwares": [descriptor]})
         self.logger.info(
             'Offered firmware "%s" (%s) to CleepDesktop for flash',
             firmware,

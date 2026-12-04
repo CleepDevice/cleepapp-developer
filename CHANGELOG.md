@@ -4,7 +4,16 @@
 
 ### Fixed
 
+- Development mode: enable/disable root+boot write once per session (re-selecting an app no longer bumps the filesystem write refcount and leaves RO stuck off)
+- Create-app: pass `modcreate`/`modsync` as argv lists so descriptions/URLs with quotes cannot break the shell; dedupe `--dep`; give modsync a 60s timeout (default Console kill was 2s)
+- Docs / remotedev cleanup: raise Console timeouts past the 2s default (`moddoc` 60s, `modcheckdoc` 30s, pip uninstall 60s)
+- Frontend: deregister `$rootScope` watches/`$on` on destroy; do not replay stale Pico SDK done/failed toasts when re-entering the page; ignore duplicate `developer.sync.started` so blockUI refcount cannot stick open
 - Release Download: do not treat browser download as a Promise (cancel/error left `loading` stuck and all buttons disabled)
+
+### Changed
+
+- Tooling parity with mandatory apps: `pyproject.toml` (black/isort), `.pre-commit-config.yaml`, `.codacy.yml`, leaner `.gitignore`, pytest warning filter
+- Backend unit tests at 100% coverage (events + developer module)
 
 ### Changed
 

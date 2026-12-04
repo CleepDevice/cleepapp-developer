@@ -164,6 +164,15 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 });
         };
 
+        self.$onDestroy = function() {
+            (self._unsubscribers || []).forEach(function(off) {
+                if (typeof off === 'function') {
+                    off();
+                }
+            });
+            self._unsubscribers = [];
+        };
+
         self.__modulesList = function(all) {
             if (all === undefined) {
                 all = false;
@@ -1286,7 +1295,8 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 });
         };
 
-        $rootScope.$on('developer.tests.finished', function(event, result) {
+        self._unsubscribers = self._unsubscribers || [];
+        self._unsubscribers.push($rootScope.$on('developer.tests.finished', function(event, result) {
             toast.close();
             self.loading = false;
             if (result && result.ok) {
@@ -1294,7 +1304,7 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             } else {
                 toast.error('Tests finished with errors — see output');
             }
-        });
+        }));
 
         self.generateApiDocumentation = function() {
             if (!self.requireSelectedApp()) {
@@ -1366,22 +1376,23 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             systemService.restart();
         };
 
-        $rootScope.$watchCollection(
+        self._unsubscribers = self._unsubscribers || [];
+        self._unsubscribers.push($rootScope.$watchCollection(
             function() { return self.developerService.testsOutput; },
             function(output) {
                 self.testsOutput = (!output || !output.length ? '' : output.join('\n'));
             },
-        );
+        ));
 
-        $rootScope.$watchCollection(
+        self._unsubscribers.push($rootScope.$watchCollection(
             function() { return self.developerService.docsOutput; },
             function(output) {
                 self.docsOutput = (!output || !output.length ? '' : output.join('\n'));
                 self.isDocsHtml = false;
             },
-        );
+        ));
 
-        $rootScope.$watchCollection(
+        self._unsubscribers.push($rootScope.$watchCollection(
             function() { return self.developerService.firmwareOutput; },
             function(output) {
                 self.firmwareOutput = (!output || !output.length) ? '' : output.join('\n');
@@ -1403,11 +1414,11 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                     toast.error('Firmware build failed — see console');
                 }
             },
-        );
+        ));
 
-        $rootScope.$watch(
+        self._unsubscribers.push($rootScope.$watch(
             function() { return self.developerService.picoProgress; },
-            function(progress) {
+            function(progress, oldProgress) {
                 if (!progress) {
                     return;
                 }
@@ -1422,9 +1433,14 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 if (progress.label) {
                     self.picoSdkProgressLabel = progress.label;
                 }
+                // First watch fire (new === old) only syncs UI — no stale done toast.
+                const isInitial = progress === oldProgress;
                 if (progress.done || progress.step === 'failed') {
                     self.picoSdkBusy = false;
                     self.__syncPicoSdkButtons();
+                    if (isInitial) {
+                        return;
+                    }
                     if (progress.done) {
                         self.picoSdkProgress.percent = 100;
                         // Optimistic: unlock UI immediately; refresh quietly
@@ -1442,9 +1458,9 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 }
             },
             true
-        );
+        ));
 
-        $rootScope.$watch(
+        self._unsubscribers.push($rootScope.$watch(
             function() { return self.developerService.checkProgress; },
             function(progress) {
                 if (!progress || !self.analyzing) {
@@ -1454,17 +1470,17 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 self.analyzeProgressLabel = progress.label || self.analyzeProgressLabel;
             },
             true
-        );
+        ));
 
-        $rootScope.$watchCollection(
+        self._unsubscribers.push($rootScope.$watchCollection(
             function() { return self.developerService.docsHtml; },
             function(output) {
                 self.docsOutput = (!output || !output.length ? '' : output);
                 self.isDocsHtml = true;
             },
-        );
+        ));
 
-        $rootScope.$watchCollection(
+        self._unsubscribers.push($rootScope.$watchCollection(
             function() { return self.developerService.breakingChanges; },
             function(output) {
                 if (!output || !Object.keys(output).length) {
@@ -1473,7 +1489,7 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 }
                 self.breakingChanges = developerService.breakingChangesToHtml(output);
             },
-        );
+        ));
     }];
 
     return {

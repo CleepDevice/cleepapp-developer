@@ -1,24 +1,29 @@
-import unittest
 import logging
+import os
 import time
+import unittest
+from unittest.mock import DEFAULT, Mock, patch
 
-from backend.developer import Developer
-from backend.developerdocsoutputevent import DeveloperDocsOutputEvent
-from backend.developertestsoutputevent import DeveloperTestsOutputEvent
-from backend.developerfrontendrestartevent import DeveloperFrontendRestartEvent
-from backend.developersyncstartedevent import DeveloperSyncStartedEvent
-from backend.developersyncdoneevent import DeveloperSyncDoneEvent
-from backend.developersyncfailedevent import DeveloperSyncFailedEvent
-from backend.developercheckprogressevent import DeveloperCheckProgressEvent
 from cleep.exception import (
+    CommandError,
     InvalidParameter,
     MissingParameter,
-    CommandError,
     Unauthorized,
 )
 from cleep.libs.tests import session
 from cleep.libs.tests.common import get_log_level
-from unittest.mock import Mock, DEFAULT, patch
+
+from backend.developer import Developer
+from backend.developercheckprogressevent import DeveloperCheckProgressEvent
+from backend.developerdocsoutputevent import DeveloperDocsOutputEvent
+from backend.developerfirmwareoutputevent import DeveloperFirmwareOutputEvent
+from backend.developerfrontendrestartevent import DeveloperFrontendRestartEvent
+from backend.developerpicoprogressevent import DeveloperPicoProgressEvent
+from backend.developerpublishrequestevent import DeveloperPublishRequestEvent
+from backend.developersyncdoneevent import DeveloperSyncDoneEvent
+from backend.developersyncfailedevent import DeveloperSyncFailedEvent
+from backend.developersyncstartedevent import DeveloperSyncStartedEvent
+from backend.developertestsoutputevent import DeveloperTestsOutputEvent
 
 LOG_LEVEL = get_log_level()
 
@@ -37,9 +42,7 @@ class TestDeveloper(unittest.TestCase):
         self.session.clean()
 
     def init(self, start_module=True, mock_on_start=True, mock_on_stop=True):
-        self.module = self.session.setup(
-            Developer, mock_on_start=mock_on_start, mock_on_stop=mock_on_stop
-        )
+        self.module = self.session.setup(Developer, mock_on_start=mock_on_start, mock_on_stop=mock_on_stop)
         if start_module:
             self.session.start_module(self.module)
 
@@ -58,31 +61,22 @@ class TestDeveloper(unittest.TestCase):
     def test_configure_moduleindev(self):
         """First configure with no device must remount RW before writing."""
         self.init(False)
-        self.module._get_config_field = Mock(
-            side_effect=self.mock_get_config_field({"moduleindev": "test"})
-        )
+        self.module._get_config_field = Mock(side_effect=self.mock_get_config_field({"moduleindev": "test"}))
         self.module._get_device_count = Mock(return_value=0)
         self.module._add_device = Mock()
-        self.module.get_module_devices = Mock(
-            return_value={"uuid": {"type": "developer"}}
-        )
+        self.module.get_module_devices = Mock(return_value={"uuid": {"type": "developer"}})
 
         self.session.start_module(self.module)
 
-        self.module.cleep_filesystem.enable_write.assert_called_with(
-            root=True, boot=True
-        )
+        self.module.cleep_filesystem.enable_write.assert_called_with(root=True, boot=True)
         self.assertTrue(self.module._Developer__rw_enabled_during_configure)
+        self.assertTrue(self.module._Developer__rw_enabled_for_dev)
 
     def test_configure_moduleindev_defers_rw_when_device_exists(self):
         """Usual reboot: remount is deferred to _on_start (join barrier)."""
         self.init(False, mock_on_start=False)
         devices = {"1234567890": {"type": "developer"}}
-        self.module._get_config_field = Mock(
-            side_effect=self.mock_get_config_field(
-                {"devices": devices, "moduleindev": "test"}
-            )
-        )
+        self.module._get_config_field = Mock(side_effect=self.mock_get_config_field({"devices": devices, "moduleindev": "test"}))
         self.module._get_device_count = Mock(return_value=1)
         self.module.get_module_devices = Mock(return_value=devices)
         self.module._Developer__ensure_watch_service = Mock()
@@ -96,9 +90,7 @@ class TestDeveloper(unittest.TestCase):
         self.module._Developer__enable_dev_frontend_nocache.assert_called()
 
         self.module._on_start()
-        self.module.cleep_filesystem.enable_write.assert_called_with(
-            root=True, boot=True
-        )
+        self.module.cleep_filesystem.enable_write.assert_called_with(root=True, boot=True)
         self.module._Developer__uninstall_legacy_remotedev.assert_called()
         self.module._Developer__ensure_core_repo.assert_called()
         self.module._Developer__ensure_watch_service.assert_called()
@@ -111,11 +103,7 @@ class TestDeveloper(unittest.TestCase):
             }
         }
         self.module.get_module_devices = Mock(side_effect=[devices])
-        self.module._get_config_field = Mock(
-            side_effect=self.mock_get_config_field(
-                {"devices": devices, "moduleindev": None}
-            )
-        )
+        self.module._get_config_field = Mock(side_effect=self.mock_get_config_field({"devices": devices, "moduleindev": None}))
         self.module._get_device_count = Mock(return_value=0)
         self.module._add_device = Mock()
 
@@ -132,11 +120,7 @@ class TestDeveloper(unittest.TestCase):
             }
         }
         self.module.get_module_devices = Mock(side_effect=[devices])
-        self.module._get_config_field = Mock(
-            side_effect=self.mock_get_config_field(
-                {"devices": devices, "moduleindev": None}
-            )
-        )
+        self.module._get_config_field = Mock(side_effect=self.mock_get_config_field({"devices": devices, "moduleindev": None}))
         self.module._get_device_count = Mock(return_value=1)
         self.module._add_device = Mock()
 
@@ -224,9 +208,7 @@ class TestDeveloper(unittest.TestCase):
 
         self.module._Developer__ensure_core_repo()
 
-        console_mock.return_value.command.assert_called_with(
-            "/usr/local/bin/cleep-cli coreget", timeout=300.0
-        )
+        console_mock.return_value.command.assert_called_with("/usr/local/bin/cleep-cli coreget", timeout=300.0)
 
     @patch("backend.developer.Console")
     def test_sync_core_sources(self, console_mock):
@@ -238,9 +220,7 @@ class TestDeveloper(unittest.TestCase):
         }
 
         self.assertTrue(self.module.sync_core_sources())
-        console_mock.return_value.command.assert_called_with(
-            "/usr/local/bin/cleep-cli coreget", timeout=300.0
-        )
+        console_mock.return_value.command.assert_called_with("/usr/local/bin/cleep-cli coreget", timeout=300.0)
 
     @patch("backend.developer.Console")
     def test_sync_core_sources_failure(self, console_mock):
@@ -248,7 +228,7 @@ class TestDeveloper(unittest.TestCase):
         console_mock.return_value.command.return_value = {
             "returncode": 1,
             "stdout": ["Pulling core repository..."],
-            "stderr": ['fatal: something went wrong'],
+            "stderr": ["fatal: something went wrong"],
         }
 
         with self.assertRaises(CommandError) as cm:
@@ -294,34 +274,63 @@ class TestDeveloper(unittest.TestCase):
 
     def test_select_application_for_development(self):
         self.init()
-        self.module._get_config_field = Mock(
-            side_effect=self.mock_get_config_field({"moduleindev": "test"})
-        )
+        self.module._get_config_field = Mock(side_effect=self.mock_get_config_field({"moduleindev": "test"}))
         self.module._set_config_field = Mock()
         self.module._Developer__set_module_debug = Mock()
+        self.module.cleep_filesystem.enable_write.reset_mock()
 
         self.module.select_application_for_development("dummy")
 
         self.module._Developer__set_module_debug.assert_any_call("test", False)
         self.module._Developer__set_module_debug.assert_any_call("dummy", True)
-        self.module.cleep_filesystem.enable_write.assert_any_call(root=True, boot=True)
+        self.module.cleep_filesystem.enable_write.assert_called_once_with(root=True, boot=True)
         self.module.cleep_filesystem.disable_write.assert_not_called()
+        self.assertEqual(self.module._Developer__module_in_dev, "dummy")
+        self.assertTrue(self.module._Developer__rw_enabled_for_dev)
+
+    def test_select_application_for_development_no_double_enable(self):
+        """Re-selecting another app must not bump the filesystem write refcount."""
+        self.init()
+        self.module._get_config_field = Mock(side_effect=self.mock_get_config_field({"moduleindev": "dummy"}))
+        self.module._set_config_field = Mock()
+        self.module._Developer__set_module_debug = Mock()
+        self.module.cleep_filesystem.enable_write.reset_mock()
+
+        self.module.select_application_for_development("dummy")
+        self.module.cleep_filesystem.enable_write.reset_mock()
+        self.module.select_application_for_development("other")
+
+        self.module.cleep_filesystem.enable_write.assert_not_called()
+        self.assertTrue(self.module._Developer__rw_enabled_for_dev)
+        self.assertEqual(self.module._Developer__module_in_dev, "other")
 
     def test_select_application_for_development_disable_dev(self):
         self.init()
-        self.module._get_config_field = Mock(
-            side_effect=self.mock_get_config_field({"moduleindev": "test"})
-        )
+        self.module._get_config_field = Mock(side_effect=self.mock_get_config_field({"moduleindev": "test"}))
         self.module._set_config_field = Mock()
         self.module._Developer__set_module_debug = Mock()
+        # Simulate RO already remounted for an active development session.
+        self.module._Developer__rw_enabled_for_dev = True
 
         self.module.select_application_for_development(None)
 
         self.module._Developer__set_module_debug.assert_called_once()
         self.module.cleep_filesystem.enable_write.assert_not_called()
-        self.module.cleep_filesystem.disable_write.assert_called_with(
-            root=True, boot=True
-        )
+        self.module.cleep_filesystem.disable_write.assert_called_with(root=True, boot=True)
+        self.assertFalse(self.module._Developer__rw_enabled_for_dev)
+        self.assertIsNone(self.module._Developer__module_in_dev)
+
+    def test_select_application_for_development_disable_without_prior_enable(self):
+        """Clearing selection must not call disable_write if we never enabled."""
+        self.init()
+        self.module._get_config_field = Mock(side_effect=self.mock_get_config_field({"moduleindev": None}))
+        self.module._set_config_field = Mock()
+        self.module._Developer__set_module_debug = Mock()
+        self.module.cleep_filesystem.disable_write.reset_mock()
+
+        self.module.select_application_for_development(None)
+
+        self.module.cleep_filesystem.disable_write.assert_not_called()
 
     def test_set_module_debug_enable(self):
         self.init()
@@ -331,9 +340,7 @@ class TestDeveloper(unittest.TestCase):
 
         self.module._Developer__set_module_debug("test", True)
 
-        self.session.command_called_with(
-            "set_module_debug", {"module": "test", "debug": True}, "system"
-        )
+        self.session.command_called_with("set_module_debug", {"module": "test", "debug": True}, "system")
         self.module.set_debug.assert_not_called()
 
     def test_set_module_debug_disable(self):
@@ -344,9 +351,7 @@ class TestDeveloper(unittest.TestCase):
 
         self.module._Developer__set_module_debug("test", False)
 
-        self.session.command_called_with(
-            "set_module_debug", {"module": "test", "debug": False}, "system"
-        )
+        self.session.command_called_with("set_module_debug", {"module": "test", "debug": False}, "system")
         self.module.set_debug.assert_not_called()
 
     def test_set_module_debug_enable_developer(self):
@@ -381,24 +386,25 @@ class TestDeveloper(unittest.TestCase):
             "stdout": "stdout",
             "stderr": "stderr",
         }
-        self.session.add_mock_command(
-            self.session.make_mock_command("register_local_module")
-        )
+        self.session.add_mock_command(self.session.make_mock_command("register_local_module"))
 
         self.module.create_application("test")
 
         self.assertEqual(console_mock.return_value.command.call_count, 2)
         create_cmd = console_mock.return_value.command.call_args_list[0][0][0]
+        self.assertIsInstance(create_cmd, list)
         self.assertIn("modcreate", create_cmd)
-        self.assertIn('--module "test"', create_cmd)
+        self.assertEqual(create_cmd[create_cmd.index("--module") + 1], "test")
         self.assertNotIn("--dep", create_cmd)
+        sync_call = console_mock.return_value.command.call_args_list[1]
+        self.assertEqual(
+            sync_call[0][0],
+            ["/usr/local/bin/cleep-cli", "modsync", "--module=test"],
+        )
+        self.assertEqual(sync_call[1].get("timeout"), 60.0)
         self.module._Developer__stop_watch_service.assert_called()
-        self.module._Developer__start_watch_service.assert_called_with(
-            skip_catchup=True
-        )
-        self.session.command_called_with(
-            "register_local_module", {"module_name": "test"}, "update"
-        )
+        self.module._Developer__start_watch_service.assert_called_with(skip_catchup=True)
+        self.session.command_called_with("register_local_module", {"module_name": "test"}, "update")
 
     @patch("backend.developer.Console")
     def test_create_application_with_deps(self, console_mock):
@@ -410,9 +416,7 @@ class TestDeveloper(unittest.TestCase):
             "stdout": "stdout",
             "stderr": "stderr",
         }
-        self.session.add_mock_command(
-            self.session.make_mock_command("register_local_module")
-        )
+        self.session.add_mock_command(self.session.make_mock_command("register_local_module"))
 
         self.module.create_application(
             "test",
@@ -420,10 +424,8 @@ class TestDeveloper(unittest.TestCase):
         )
 
         create_cmd = console_mock.return_value.command.call_args_list[0][0][0]
-        self.assertIn('--dep "gpio"', create_cmd)
-        self.assertIn('--dep "sensors"', create_cmd)
-        self.assertNotIn('--dep "test"', create_cmd)
-        self.assertEqual(create_cmd.count("--dep"), 2)
+        deps = [create_cmd[i + 1] for i, part in enumerate(create_cmd) if part == "--dep"]
+        self.assertEqual(deps, ["gpio", "sensors"])
 
     @patch("backend.developer.Console")
     def test_create_application_with_infos(self, console_mock):
@@ -435,9 +437,7 @@ class TestDeveloper(unittest.TestCase):
             "stdout": "stdout",
             "stderr": "stderr",
         }
-        self.session.add_mock_command(
-            self.session.make_mock_command("register_local_module")
-        )
+        self.session.add_mock_command(self.session.make_mock_command("register_local_module"))
 
         self.module.create_application(
             "test",
@@ -447,9 +447,18 @@ class TestDeveloper(unittest.TestCase):
         )
 
         create_cmd = console_mock.return_value.command.call_args_list[0][0][0]
-        self.assertIn('--description "Short summary"', create_cmd)
-        self.assertIn('--long-description "Longer text"', create_cmd)
-        self.assertIn('--url "https://github.com/example/app"', create_cmd)
+        self.assertEqual(
+            create_cmd[create_cmd.index("--description") + 1],
+            'Short "summary"',
+        )
+        self.assertEqual(
+            create_cmd[create_cmd.index("--long-description") + 1],
+            "Longer text",
+        )
+        self.assertEqual(
+            create_cmd[create_cmd.index("--url") + 1],
+            "https://github.com/example/app",
+        )
 
     @patch("backend.developer.Console")
     def test_create_application_with_firmware(self, console_mock):
@@ -461,14 +470,12 @@ class TestDeveloper(unittest.TestCase):
             "stdout": "stdout",
             "stderr": "stderr",
         }
-        self.session.add_mock_command(
-            self.session.make_mock_command("register_local_module")
-        )
+        self.session.add_mock_command(self.session.make_mock_command("register_local_module"))
 
         self.module.create_application("test", firmware="micropython")
 
         create_cmd = console_mock.return_value.command.call_args_list[0][0][0]
-        self.assertIn('--firmware "micropython"', create_cmd)
+        self.assertEqual(create_cmd[create_cmd.index("--firmware") + 1], "micropython")
 
     @patch("backend.developer.Console")
     def test_create_application_with_firmware_legacy_bool(self, console_mock):
@@ -480,14 +487,12 @@ class TestDeveloper(unittest.TestCase):
             "stdout": "stdout",
             "stderr": "stderr",
         }
-        self.session.add_mock_command(
-            self.session.make_mock_command("register_local_module")
-        )
+        self.session.add_mock_command(self.session.make_mock_command("register_local_module"))
 
         self.module.create_application("test", with_firmware=True)
 
         create_cmd = console_mock.return_value.command.call_args_list[0][0][0]
-        self.assertIn('--firmware "uf2"', create_cmd)
+        self.assertEqual(create_cmd[create_cmd.index("--firmware") + 1], "uf2")
 
     def test_create_application_invalid_firmware(self):
         self.init()
@@ -511,9 +516,7 @@ class TestDeveloper(unittest.TestCase):
         with self.assertRaises(CommandError) as cm:
             self.module.create_application("test")
         self.assertIn("already exists", str(cm.exception))
-        self.module._Developer__start_watch_service.assert_called_with(
-            skip_catchup=True
-        )
+        self.module._Developer__start_watch_service.assert_called_with(skip_catchup=True)
 
     @patch("backend.developer.Console")
     def test_create_application_modsync_failure(self, console_mock):
@@ -528,9 +531,7 @@ class TestDeveloper(unittest.TestCase):
         with self.assertRaises(CommandError) as cm:
             self.module.create_application("test")
         self.assertEqual(str(cm.exception), "modsync failed")
-        self.module._Developer__start_watch_service.assert_called_with(
-            skip_catchup=True
-        )
+        self.module._Developer__start_watch_service.assert_called_with(skip_catchup=True)
 
     @patch("backend.developer.Console")
     def test_start_watch_service_skip_catchup(self, console_mock):
@@ -543,9 +544,7 @@ class TestDeveloper(unittest.TestCase):
 
         self.module._Developer__start_watch_service(skip_catchup=True)
 
-        console_mock.return_value.command.assert_called_with(
-            "/usr/local/bin/cleep-cli watchsvc start --skip-catchup", 60.0
-        )
+        console_mock.return_value.command.assert_called_with("/usr/local/bin/cleep-cli watchsvc start --skip-catchup", 60.0)
 
     @patch("backend.developer.Console")
     def test_cli_check(self, console_mock):
@@ -599,9 +598,7 @@ class TestDeveloper(unittest.TestCase):
         with self.assertRaises(CommandError) as cm:
             self.module._Developer__cli_check("a command", "an error")
 
-        self.assertEqual(
-            str(cm.exception), "Error parsing check result. Check Cleep logs"
-        )
+        self.assertEqual(str(cm.exception), "Error parsing check result. Check Cleep logs")
 
     def test_check_application(self):
         self.init()
@@ -673,9 +670,7 @@ class TestDeveloper(unittest.TestCase):
         self.assertEqual(self.module._Developer__cli_check.call_count, 5)
         self.module.detect_breaking_changes.assert_called_once_with("dummy")
         self.module._Developer__check_firmwares.assert_called_once_with("dummy")
-        self.assertEqual(
-            self.session.event_call_count("developer.check.progress"), 8
-        )
+        self.assertEqual(self.session.event_call_count("developer.check.progress"), 8)
         last = self.session.get_last_event_params("developer.check.progress")
         self.assertEqual(last["step"], "done")
         self.assertEqual(last["percent"], 100)
@@ -715,9 +710,7 @@ class TestDeveloper(unittest.TestCase):
             os_path_exists.return_value = True
             result = self.module.check_application("dummy")
 
-        self.assertTrue(
-            any("Unreleased" in err for err in result["changelog"]["errors"])
-        )
+        self.assertTrue(any("Unreleased" in err for err in result["changelog"]["errors"]))
 
     def test_check_application_changelog_version_mismatch_becomes_error(self):
         self.init()
@@ -754,9 +747,7 @@ class TestDeveloper(unittest.TestCase):
             os_path_exists.return_value = True
             result = self.module.check_application("dummy")
 
-        self.assertTrue(
-            any("MODULE_VERSION" in err for err in result["changelog"]["errors"])
-        )
+        self.assertTrue(any("MODULE_VERSION" in err for err in result["changelog"]["errors"]))
 
     def test_check_application_changelog_missing_version_becomes_error(self):
         self.init()
@@ -793,12 +784,8 @@ class TestDeveloper(unittest.TestCase):
             os_path_exists.return_value = True
             result = self.module.check_application("dummy")
 
-        self.assertTrue(
-            any("Unreleased" in err for err in result["changelog"]["errors"])
-        )
-        self.assertTrue(
-            any("keep-a-changelog" in err for err in result["changelog"]["errors"])
-        )
+        self.assertTrue(any("Unreleased" in err for err in result["changelog"]["errors"]))
+        self.assertTrue(any("keep-a-changelog" in err for err in result["changelog"]["errors"]))
 
     def test_check_application_invalid_params(self):
         self.init()
@@ -826,9 +813,7 @@ class TestDeveloper(unittest.TestCase):
         class FirmwareManifestError(Exception):
             pass
 
-        load_mock = Mock(
-            return_value={"version": "1.2.0", "kind": "uf2", "app": "dummy"}
-        )
+        load_mock = Mock(return_value={"version": "1.2.0", "kind": "uf2", "app": "dummy"})
         validate_mock = Mock()
         evaluate_mock = Mock(
             return_value={
@@ -854,8 +839,9 @@ class TestDeveloper(unittest.TestCase):
             }
         )
 
-        with patch("backend.developer.os.path.isdir", return_value=True), patch(
-            "backend.developer.os.listdir", return_value=["led_blink"]
+        with (
+            patch("backend.developer.os.path.isdir", return_value=True),
+            patch("backend.developer.os.listdir", return_value=["led_blink"]),
         ):
             result = self.module._Developer__check_firmwares("dummy")
 
@@ -892,15 +878,14 @@ class TestDeveloper(unittest.TestCase):
             }
         )
 
-        with patch("backend.developer.os.path.isdir", return_value=True), patch(
-            "backend.developer.os.listdir", return_value=["led_blink"]
+        with (
+            patch("backend.developer.os.path.isdir", return_value=True),
+            patch("backend.developer.os.listdir", return_value=["led_blink"]),
         ):
             result = self.module._Developer__check_firmwares("dummy")
 
         self.assertEqual(result["count"], 0)
-        self.assertEqual(
-            result["errors"], ['Firmware "led_blink": bad author manifest']
-        )
+        self.assertEqual(result["errors"], ['Firmware "led_blink": bad author manifest'])
         self.assertFalse(result["uf2_ready"])
 
     def test_check_firmwares_app_mismatch(self):
@@ -909,9 +894,7 @@ class TestDeveloper(unittest.TestCase):
         class FirmwareManifestError(Exception):
             pass
 
-        load_mock = Mock(
-            return_value={"version": "1.0.0", "kind": "uf2", "app": "otherapp"}
-        )
+        load_mock = Mock(return_value={"version": "1.0.0", "kind": "uf2", "app": "otherapp"})
         self.module._Developer__import_firmware_manifest = Mock(
             return_value={
                 "AUTHOR_MANIFEST_NAME": "firmware.manifest",
@@ -929,8 +912,9 @@ class TestDeveloper(unittest.TestCase):
             }
         )
 
-        with patch("backend.developer.os.path.isdir", return_value=True), patch(
-            "backend.developer.os.listdir", return_value=["led_blink"]
+        with (
+            patch("backend.developer.os.path.isdir", return_value=True),
+            patch("backend.developer.os.listdir", return_value=["led_blink"]),
         ):
             result = self.module._Developer__check_firmwares("dummy")
 
@@ -939,9 +923,7 @@ class TestDeveloper(unittest.TestCase):
 
     def test_check_firmwares_import_error(self):
         self.init()
-        self.module._Developer__import_firmware_manifest = Mock(
-            side_effect=ImportError("missing")
-        )
+        self.module._Developer__import_firmware_manifest = Mock(side_effect=ImportError("missing"))
 
         with patch("backend.developer.os.path.isdir", return_value=True):
             result = self.module._Developer__check_firmwares("dummy")
@@ -975,9 +957,7 @@ class TestDeveloper(unittest.TestCase):
 
         with self.assertRaises(CommandError) as cm:
             self.module.build_application("dummy")
-        self.assertEqual(
-            str(cm.exception), "Error building application. Check Cleep logs."
-        )
+        self.assertEqual(str(cm.exception), "Error building application. Check Cleep logs.")
 
     @patch("backend.developer.Console")
     def test_build_application_invalid_command_response(self, console_mock):
@@ -990,15 +970,11 @@ class TestDeveloper(unittest.TestCase):
 
         with self.assertRaises(CommandError) as cm:
             self.module.build_application("dummy")
-        self.assertEqual(
-            str(cm.exception), "Error building application. Check Cleep logs."
-        )
+        self.assertEqual(str(cm.exception), "Error building application. Check Cleep logs.")
 
     def test_download_application(self):
         self.init()
-        self.module._Developer__last_application_build = {
-            "package": "/tmp/package/path/cleepapp_dummy.zip"
-        }
+        self.module._Developer__last_application_build = {"package": "/tmp/package/path/cleepapp_dummy.zip"}
 
         result = self.module.download_application()
 
@@ -1038,13 +1014,9 @@ class TestDeveloper(unittest.TestCase):
         self.module._Developer__tests_task = Mock()
 
         warn_line = (
-            "coverage/core.py:93: CoverageWarning: Couldn't import C tracer: "
-            "No module named 'coverage.tracer' (no-ctracer)"
+            "coverage/core.py:93: CoverageWarning: Couldn't import C tracer: " "No module named 'coverage.tracer' (no-ctracer)"
         )
-        src_line = (
-            '  warn(f"Couldn\'t import C tracer: {IMPORT_ERROR}", '
-            'slug="no-ctracer", once=True)'
-        )
+        src_line = '  warn(f"Couldn\'t import C tracer: {IMPORT_ERROR}", ' 'slug="no-ctracer", once=True)'
         self.module._Developer__tests_callback(warn_line, None)
         self.module._Developer__tests_callback(src_line, None)
         self.module._Developer__tests_callback("ok line", None)
@@ -1094,9 +1066,7 @@ class TestDeveloper(unittest.TestCase):
         logging.debug("Params: %s" % params)
 
         self.assertEqual(self.session.event_call_count("developer.tests.output"), 2)
-        self.assertEqual(
-            params["messages"], "===== Tests execution crashes (return code: 1) ====="
-        )
+        self.assertEqual(params["messages"], "===== Tests execution crashes (return code: 1) =====")
         self.assertEqual(len(self.module._Developer__tests_buffer), 0)
 
     @patch("backend.developer.EndlessConsole")
@@ -1179,9 +1149,7 @@ class TestDeveloper(unittest.TestCase):
         self.init()
         self.module._set_config_field = Mock()
 
-        self.assertIsNone(
-            self.module._Developer__save_pico_sdk_status({"installed": False})
-        )
+        self.assertIsNone(self.module._Developer__save_pico_sdk_status({"installed": False}))
         self.module._set_config_field.assert_called_with("picosdk", None)
 
     def test_save_pico_sdk_status_persists_snapshot(self):
@@ -1236,9 +1204,7 @@ class TestDeveloper(unittest.TestCase):
     @patch("backend.developer.os.makedirs")
     @patch("backend.developer.os.path.isdir", return_value=True)
     @patch("cleep.libs.internals.firmware_manifest.build_firmware_package")
-    def test_pico_firmware_flash_publishes_and_emits(
-        self, build_mock, _isdir_mock, _makedirs_mock
-    ):
+    def test_pico_firmware_flash_publishes_and_emits(self, build_mock, _isdir_mock, _makedirs_mock):
         self.init()
         build_mock.return_value = {
             "id": "hello_v1.0.0",
@@ -1261,9 +1227,7 @@ class TestDeveloper(unittest.TestCase):
 
         self.assertEqual(result["id"], "hello_v1.0.0")
         self.assertEqual(result["hash"], "sha256:abc")
-        self.assertEqual(
-            result["urls"]["zip"], "/firmware/demo/hello_v1.0.0.zip"
-        )
+        self.assertEqual(result["urls"]["zip"], "/firmware/demo/hello_v1.0.0.zip")
         self.assertEqual(self.session.event_call_count("update.module.firmware"), 1)
         params = self.session.get_last_event_params("update.module.firmware")
         self.assertEqual(params["module"], "demo")
@@ -1325,9 +1289,7 @@ class TestDeveloper(unittest.TestCase):
 
         with self.assertRaises(CommandError) as cm:
             self.module.generate_api_documentation("dummy")
-        self.assertEqual(
-            str(cm.exception), "API doc generation is running. Please wait end of it"
-        )
+        self.assertEqual(str(cm.exception), "API doc generation is running. Please wait end of it")
 
     @patch("backend.developer.Console")
     def test_download_api_documentation(self, console_mock):
@@ -1361,6 +1323,749 @@ class TestDeveloper(unittest.TestCase):
         with self.assertRaises(CommandError) as cm:
             self.module.download_api_documentation("dummy")
         self.assertEqual(str(cm.exception), "error")
+
+    def test_on_event_ignores_other_events(self):
+        self.init()
+        self.module._Developer__teardown_watch_service = Mock()
+        self.module.on_event({"event": "update.module.install", "params": {}})
+        self.module.on_event(
+            {
+                "event": "update.module.uninstall",
+                "params": {"module": "audio", "status": 1},
+            }
+        )
+        self.module.on_event(
+            {
+                "event": "update.module.uninstall",
+                "params": {"module": "developer", "status": 0},
+            }
+        )
+        self.module._Developer__teardown_watch_service.assert_not_called()
+
+    @patch("backend.developer.Console")
+    def test_uninstall_legacy_remotedev_argv(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": [],
+            "stderr": [],
+        }
+        self.module._Developer__uninstall_legacy_remotedev()
+        console_mock.return_value.command.assert_called_with(
+            ["python3", "-m", "pip", "uninstall", "-y", "remotedev"],
+            timeout=60.0,
+        )
+
+    @patch("backend.developer.Console")
+    def test_ensure_watch_service_install_failure(self, console_mock):
+        self.init()
+        console_mock.return_value.command.side_effect = [
+            {"returncode": 1, "stdout": ["install fail"], "stderr": []},
+            {"returncode": 0, "stdout": [], "stderr": []},
+            {"returncode": 0, "stdout": ["active"], "stderr": []},
+        ]
+        self.module._Developer__ensure_watch_service()
+        self.assertEqual(console_mock.return_value.command.call_count, 3)
+
+    @patch("backend.developer.Console")
+    def test_ensure_watch_service_enable_failure(self, console_mock):
+        self.init()
+        console_mock.return_value.command.side_effect = [
+            {"returncode": 0, "stdout": [], "stderr": []},
+            {"returncode": 1, "stdout": [], "stderr": ["enable fail"]},
+        ]
+        self.module._Developer__ensure_watch_service()
+        self.assertEqual(console_mock.return_value.command.call_count, 2)
+
+    @patch("backend.developer.Console")
+    def test_ensure_watch_service_inactive(self, console_mock):
+        self.init()
+        console_mock.return_value.command.side_effect = [
+            {"returncode": 0, "stdout": [], "stderr": []},
+            {"returncode": 0, "stdout": [], "stderr": []},
+            {"returncode": 0, "stdout": ["inactive"], "stderr": []},
+        ]
+        self.module._Developer__ensure_watch_service()
+        self.assertEqual(console_mock.return_value.command.call_count, 3)
+
+    @patch("backend.developer.os.path.isdir", return_value=False)
+    @patch.object(Developer, "sync_core_sources", side_effect=CommandError("no pe"))
+    def test_ensure_core_repo_swallows_command_error(self, _sync, _isdir):
+        self.init()
+        self.module._Developer__ensure_core_repo()
+
+    @patch("backend.developer.Console")
+    def test_sync_core_sources_failure(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 1,
+            "stdout": [],
+            "stderr": ["coreget blew up"],
+        }
+        with self.assertRaises(CommandError) as cm:
+            self.module.sync_core_sources()
+        self.assertIn("coreget blew up", str(cm.exception))
+
+    @patch("backend.developer.Console")
+    def test_start_watch_service_logs_failure(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 1,
+            "stdout": ["no"],
+            "stderr": ["fail"],
+        }
+        self.module._Developer__start_watch_service()
+        console_mock.return_value.command.assert_called()
+
+    @patch("backend.developer.Console")
+    def test_kill_legacy_watchers(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": [],
+            "stderr": [],
+        }
+        self.module._Developer__kill_legacy_watchers()
+        console_mock.return_value.command.assert_called_with('/usr/bin/pkill -9 -f "cleep-cli watch"')
+
+    def test_cli_failure_message_variants(self):
+        self.assertEqual(
+            Developer._Developer__cli_failure_message({"stderr": ["a", "b"], "stdout": ["x"]}, "fb"),
+            "b",
+        )
+        self.assertEqual(
+            Developer._Developer__cli_failure_message({"stderr": "", "stdout": "only-out"}, "fb"),
+            "only-out",
+        )
+        self.assertEqual(
+            Developer._Developer__cli_failure_message(None, "fallback"),
+            "fallback",
+        )
+
+    def test_valid_json(self):
+        self.assertTrue(Developer.valid_json('{"a":1}'))
+        self.assertTrue(Developer.valid_json("[1]"))
+        self.assertFalse(Developer.valid_json("nope"))
+
+    @patch("backend.developer.Console")
+    def test_cli_check_success_without_json_raises(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": ["not json"],
+            "stderr": [],
+        }
+        with self.assertRaises(CommandError):
+            self.module._Developer__cli_check("cmd", "boom")
+
+    @patch("backend.developer.Console")
+    def test_cli_check_failure_without_json_synthetic(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 1,
+            "stdout": ["not json"],
+            "stderr": [],
+        }
+        result = self.module._Developer__cli_check("cmd", "synthetic err")
+        self.assertEqual(result["errors"], ["synthetic err"])
+
+    def test_emit_pico_progress_terminal_dedupe(self):
+        self.init()
+        self.module._Developer__emit_pico_progress("done", "ok", 4, 4, done=True)
+        count = self.session.event_call_count("developer.pico.progress")
+        self.module._Developer__emit_pico_progress("done", "ok again", 4, 4, done=True)
+        self.assertEqual(self.session.event_call_count("developer.pico.progress"), count)
+        self.module._Developer__pico_progress_terminal = False
+        self.module._Developer__emit_pico_progress("step", "working", 0, 0, done=False)
+        params = self.session.get_last_event_params("developer.pico.progress")
+        self.assertEqual(params["percent"], 0)
+
+    def test_emit_pico_progress_percent_cap(self):
+        self.init()
+        self.module._Developer__emit_pico_progress("x", "y", 99, 1, done=False)
+        params = self.session.get_last_event_params("developer.pico.progress")
+        self.assertEqual(params["percent"], 100)
+
+    def test_is_console_noise(self):
+        self.assertTrue(Developer._Developer__is_console_noise(""))
+        self.assertTrue(Developer._Developer__is_console_noise("Receiving objects: 10%"))
+        self.assertFalse(Developer._Developer__is_console_noise("real log"))
+
+    def test_parse_cli_json_variants(self):
+        self.init()
+        self.assertEqual(
+            self.module._Developer__parse_cli_json('{"a": 1}', "err"),
+            {"a": 1},
+        )
+        self.assertEqual(
+            self.module._Developer__parse_cli_json(["{", '"a": 1', "}"], "err"),
+            {"a": 1},
+        )
+        with self.assertRaises(CommandError):
+            self.module._Developer__parse_cli_json([], "empty")
+        with self.assertRaises(CommandError):
+            self.module._Developer__parse_cli_json(["not-json"], "bad")
+
+    @patch.object(Developer, "_Developer__start_firmware_task")
+    def test_pico_sdk_update_passes_pinned_version(self, start_mock):
+        self.init()
+        result = self.module.pico_sdk_update()
+        self.assertEqual(result["version"], self.module.PICO_SDK_VERSION)
+        cmd = start_mock.call_args[0][0]
+        self.assertIn('--version "%s"' % self.module.PICO_SDK_VERSION, cmd)
+
+    @patch("backend.developer.Console")
+    def test_pico_firmware_status_missing_module(self, _console):
+        self.init()
+        with self.assertRaises(MissingParameter):
+            self.module.pico_firmware_status(None)
+
+    @patch("backend.developer.Console")
+    def test_pico_firmware_status_cli_error_fallback(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 1,
+            "killed": False,
+            "stdout": [],
+            "stderr": ["old cli"],
+        }
+        self.module._Developer__check_firmwares = Mock(
+            return_value={
+                "uf2_ready": False,
+                "uf2_blocking": ["need build"],
+                "items": [],
+                "count": 0,
+            }
+        )
+        result = self.module.pico_firmware_status("demo")
+        self.assertFalse(result["uf2_ready"])
+        self.assertEqual(result["cli_error"], "old cli")
+
+    @patch.object(Developer, "_Developer__start_firmware_task")
+    def test_pico_firmware_build_variants(self, start_mock):
+        self.init()
+        with self.assertRaises(MissingParameter):
+            self.module.pico_firmware_build(None)
+        self.module.pico_firmware_build("demo")
+        self.assertIn("pico build", start_mock.call_args[0][0])
+        self.module.pico_firmware_build("demo", "hello")
+        self.assertIn('--firmware "hello"', start_mock.call_args[0][0])
+
+    @patch("backend.developer.EndlessConsole")
+    def test_start_firmware_task_already_running(self, _endless):
+        self.init()
+        self.module._Developer__firmware_task = Mock()
+        with self.assertRaises(CommandError):
+            self.module._Developer__start_firmware_task("cmd", "msg")
+
+    def test_firmware_end_callback_success_and_kill(self):
+        self.init()
+        self.module._Developer__firmware_task = Mock()
+        self.module._Developer__firmware_task_kind = "firmware"
+        self.module._Developer__firmware_buffer = ["line"]
+        self.module._Developer__firmware_end_callback(0, False)
+        self.assertIn(
+            "Firmware command completed successfully",
+            self.session.get_last_event_params("developer.firmware.output")["messages"],
+        )
+        self.module._Developer__firmware_task = Mock()
+        self.module._Developer__firmware_task_kind = "pico_sdk"
+        self.module._Developer__pico_progress_terminal = False
+        self.module._Developer__firmware_end_callback(1, True)
+        self.assertEqual(
+            self.session.get_last_event_params("developer.pico.progress")["step"],
+            "failed",
+        )
+
+    @patch("backend.developer.Console")
+    def test_download_api_documentation_timeout(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": ["PATH=/tmp/docs.tgz"],
+            "stderr": [],
+        }
+        self.module.download_api_documentation("dummy")
+        self.assertEqual(console_mock.return_value.command.call_args[1].get("timeout"), 15.0)
+
+    @patch("backend.developer.Console")
+    def test_generate_documentation_timeouts(self, console_mock):
+        self.init()
+        console_mock.return_value.command.side_effect = [
+            {
+                "returncode": 0,
+                "stdout": ['{"ok": true}'],
+                "stderr": [],
+            },
+            {
+                "returncode": 0,
+                "stdout": ['{"data": {"commands": {}}}'],
+                "stderr": [],
+            },
+        ]
+        result = self.module.generate_documentation("dummy")
+        self.assertIn("doc", result)
+        timeouts = [
+            c.kwargs.get("timeout") or (c[1].get("timeout") if c[1] else None)
+            for c in console_mock.return_value.command.call_args_list
+        ]
+        # call_args: (args, kwargs)
+        timeouts = [call.kwargs.get("timeout") for call in console_mock.return_value.command.call_args_list]
+        self.assertEqual(timeouts, [60.0, 30.0])
+
+    @patch("backend.developer.Console")
+    def test_create_application_with_tags(self, console_mock):
+        self.init()
+        self.module._Developer__stop_watch_service = Mock()
+        self.module._Developer__start_watch_service = Mock()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": "ok",
+            "stderr": "",
+        }
+        self.session.add_mock_command(self.session.make_mock_command("register_local_module"))
+        self.module.create_application("test", tags=[" IoT ", "", "home"])
+        create_cmd = console_mock.return_value.command.call_args_list[0][0][0]
+        tags = [create_cmd[i + 1] for i, part in enumerate(create_cmd) if part == "--tag"]
+        self.assertEqual(tags, ["IoT", "home"])
+
+    @patch("cleep.rpcserver.set_cache_control", side_effect=RuntimeError("boom"))
+    def test_enable_dev_frontend_nocache_fallback(self, _set_cache):
+        self.init()
+        self.session.add_mock_command(self.session.make_mock_command("set_rpc_cache_control", data=True))
+        self.module._Developer__enable_dev_frontend_nocache(restart_ui=True)
+        self.assertTrue(self.session.command_called("set_rpc_cache_control"))
+        self.assertEqual(self.session.event_call_count("developer.frontend.restart"), 1)
+
+    @patch("cleep.rpcserver.set_cache_control", side_effect=RuntimeError("boom"))
+    def test_enable_dev_frontend_nocache_fallback_command_fails(self, _set_cache):
+        self.init()
+        self.session.add_mock_command(self.session.make_mock_command("set_rpc_cache_control", fail=True))
+        # Should log and not raise.
+        self.module._Developer__enable_dev_frontend_nocache(restart_ui=False)
+
+    @patch("backend.developer.Console")
+    def test_stop_watch_service(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": [],
+            "stderr": [],
+        }
+        self.module._Developer__stop_watch_service()
+        self.assertTrue(any("watchsvc stop" in str(c.args[0]) for c in console_mock.return_value.command.call_args_list))
+
+    def test_is_coverage_ctracer_noise_empty(self):
+        self.init()
+        self.assertFalse(self.module._Developer__is_coverage_ctracer_noise(""))
+        self.assertFalse(self.module._Developer__is_coverage_ctracer_noise(None))
+
+    def test_create_application_invalid_base_and_category(self):
+        self.init()
+        with self.assertRaises(MissingParameter):
+            self.module.create_application("")
+        with self.assertRaises(InvalidParameter):
+            self.module.create_application("test", base_class="Nope")
+        with self.assertRaises(InvalidParameter):
+            self.module.create_application("test", category="NOPE")
+
+    @patch("backend.developer.Console")
+    def test_create_application_register_failure(self, console_mock):
+        self.init()
+        self.module._Developer__stop_watch_service = Mock()
+        self.module._Developer__start_watch_service = Mock()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": "ok",
+            "stderr": "",
+        }
+        self.session.add_mock_command(self.session.make_mock_command("register_local_module", fail=True))
+        with self.assertRaises(CommandError):
+            self.module.create_application("test")
+        self.module._Developer__start_watch_service.assert_called_with(skip_catchup=True)
+
+    @patch("backend.developer.Console")
+    def test_create_application_unexpected_exception(self, console_mock):
+        self.init()
+        self.module._Developer__stop_watch_service = Mock()
+        self.module._Developer__start_watch_service = Mock()
+        console_mock.return_value.command.side_effect = RuntimeError("boom")
+        with self.assertRaises(CommandError) as cm:
+            self.module.create_application("test")
+        self.assertIn("boom", str(cm.exception))
+
+    def test_firmware_callback_pico_step_marker(self):
+        self.init()
+        self.module._Developer__firmware_last_flush = time.time()
+        self.module._Developer__firmware_callback(
+            "CLEEP_PICO_STEP:1/4:clone:Cloning SDK",
+            None,
+        )
+        params = self.session.get_last_event_params("developer.pico.progress")
+        self.assertEqual(params["step"], "clone")
+        self.assertEqual(params["index"], 1)
+        self.assertEqual(self.module._Developer__firmware_buffer, [])
+
+    def test_firmware_end_callback_failed_code(self):
+        self.init()
+        self.module._Developer__firmware_task = Mock()
+        self.module._Developer__firmware_task_kind = "pico_sdk"
+        self.module._Developer__pico_progress_terminal = False
+        self.module._Developer__firmware_end_callback(2, False)
+        self.assertIn(
+            "Firmware command failed",
+            self.session.get_last_event_params("developer.firmware.output")["messages"],
+        )
+        self.assertEqual(
+            self.session.get_last_event_params("developer.pico.progress")["step"],
+            "failed",
+        )
+
+    @patch.object(Developer, "_Developer__read_pico_sdk_info", return_value={"installed": True})
+    @patch.object(Developer, "_Developer__save_pico_sdk_status")
+    def test_firmware_end_callback_pico_sdk_success(self, save_mock, _read):
+        self.init()
+        self.module._Developer__firmware_task = Mock()
+        self.module._Developer__firmware_task_kind = "pico_sdk"
+        self.module._Developer__pico_progress_terminal = False
+        self.module._Developer__firmware_end_callback(0, False)
+        self.assertEqual(
+            self.session.get_last_event_params("developer.pico.progress")["done"],
+            True,
+        )
+        save_mock.assert_called()
+
+    @patch("backend.developer.EndlessConsole")
+    def test_start_firmware_task_starts(self, endless_mock):
+        self.init()
+        self.module._Developer__start_firmware_task("cmd", "started", kind="firmware")
+        endless_mock.return_value.start.assert_called()
+        self.assertEqual(
+            self.session.get_last_event_params("developer.firmware.output")["messages"],
+            "started",
+        )
+
+    @patch("backend.developer.Console")
+    def test_generate_documentation_cli_failure(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 1,
+            "stdout": ['{"error": true}'],
+            "stderr": [],
+        }
+        with self.assertRaises(CommandError):
+            self.module.generate_documentation("dummy")
+
+    @patch("backend.developer.Console")
+    def test_detect_breaking_changes(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 1,
+            "stdout": ['{"errors": ["e1"], "warnings": []}'],
+            "stderr": [],
+        }
+        result = self.module.detect_breaking_changes("dummy")
+        self.assertTrue(result["breaking_changes"])
+        self.assertEqual(result["errors"], ["e1"])
+
+    @patch("backend.developer.Console")
+    def test_detect_breaking_changes_bad_json(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": ["not-json"],
+            "stderr": [],
+        }
+        with self.assertRaises(CommandError):
+            self.module.detect_breaking_changes("dummy")
+
+    @patch("backend.developer.Console")
+    def test_read_pico_sdk_info_failure(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 1,
+            "killed": False,
+            "stdout": [],
+            "stderr": ["no sdk"],
+        }
+        with self.assertRaises(CommandError):
+            self.module._Developer__read_pico_sdk_info()
+
+    @patch("backend.developer.Console")
+    def test_pico_sdk_uninstall(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "killed": False,
+            "stdout": ['{"installed": false}'],
+            "stderr": [],
+        }
+        self.module._set_config_field = Mock()
+        info = self.module.pico_sdk_uninstall()
+        self.assertFalse(info["installed"])
+
+    @patch("backend.developer.Console")
+    def test_pico_sdk_uninstall_failure(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 1,
+            "killed": False,
+            "stdout": [],
+            "stderr": ["fail"],
+        }
+        with self.assertRaises(CommandError):
+            self.module.pico_sdk_uninstall()
+
+    @patch("backend.developer.Console")
+    def test_pico_firmware_status_ok(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "killed": False,
+            "stdout": ['{"module": "demo", "count": 1}'],
+            "stderr": [],
+        }
+        result = self.module.pico_firmware_status("demo")
+        self.assertEqual(result["module"], "demo")
+
+    @patch("backend.developer.os.makedirs", side_effect=OSError("disk"))
+    @patch("backend.developer.os.path.isdir", return_value=True)
+    def test_pico_firmware_flash_oserror(self, _isdir, _makedirs):
+        self.init()
+        with self.assertRaises(CommandError):
+            self.module.pico_firmware_flash("demo", "hello")
+
+    def test_parse_cli_json_malformed_one_liner_falls_through(self):
+        self.init()
+        # Starts/ends like JSON but is invalid → join path then fail.
+        with self.assertRaises(CommandError):
+            self.module._Developer__parse_cli_json(["{not json}"], "bad")
+
+    def test_parse_cli_json_empty_string(self):
+        self.init()
+        with self.assertRaises(CommandError):
+            self.module._Developer__parse_cli_json("", "empty")
+
+    @patch("backend.developer.Console")
+    def test_cli_check_non_object_json(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "stdout": ["[1, 2]"],
+            "stderr": [],
+        }
+        with self.assertRaises(CommandError):
+            self.module._Developer__cli_check("cmd", "boom")
+
+    def test_emit_check_progress_percent_cap(self):
+        self.init()
+        self.module._Developer__emit_check_progress("x", "y", 99, 1)
+        params = self.session.get_last_event_params("developer.check.progress")
+        self.assertEqual(params["percent"], 100)
+        self.module._Developer__emit_check_progress("done", "z", 0, 0)
+        params = self.session.get_last_event_params("developer.check.progress")
+        self.assertEqual(params["percent"], 100)
+
+    def test_import_firmware_manifest(self):
+        self.init()
+        helpers = self.module._Developer__import_firmware_manifest()
+        self.assertIn("AUTHOR_MANIFEST_NAME", helpers)
+        self.assertIn("load_author_manifest", helpers)
+
+    def test_check_firmwares_skips_noise_and_invalid_slug(self):
+        self.init()
+
+        class FirmwareManifestError(Exception):
+            pass
+
+        self.module._Developer__import_firmware_manifest = Mock(
+            return_value={
+                "AUTHOR_MANIFEST_NAME": "firmware.manifest",
+                "BUILD_DIR": ".build",
+                "DIST_DIR": ".dist",
+                "KIND_UF2": "uf2",
+                "MANIFEST_EXT": ".manifest",
+                "UF2_STATUS_FRESH": "fresh",
+                "UF2_STATUS_NA": "n/a",
+                "ZIP_EXT": ".zip",
+                "FirmwareManifestError": FirmwareManifestError,
+                "evaluate_uf2_build_status": Mock(),
+                "load_author_manifest": Mock(),
+                "validate_source_layout": Mock(),
+            }
+        )
+
+        def isdir(path):
+            # Directories: firmwares root, hidden/build dirs, and BadSlug.
+            base = os.path.basename(path)
+            return base in ("firmwares", "BadSlug", ".hidden", ".dist", ".build")
+
+        with (
+            patch("backend.developer.os.path.isdir", side_effect=isdir),
+            patch(
+                "backend.developer.os.listdir",
+                return_value=[
+                    "noise.txt",
+                    "pkg.zip",
+                    "x.manifest",
+                    ".gitkeep",
+                    ".hidden",
+                    ".dist",
+                    ".build",
+                    "BadSlug",
+                ],
+            ),
+        ):
+            result = self.module._Developer__check_firmwares("dummy")
+
+        self.assertTrue(any("Unexpected file" in err for err in result["errors"]))
+        self.assertTrue(any("invalid folder name" in err for err in result["errors"]))
+        # Hidden / dist / build dirs are skipped silently (no error for them).
+        self.assertFalse(any(".hidden" in err for err in result["errors"]))
+        self.assertFalse(any(".dist" in err for err in result["errors"]))
+
+    def test_check_firmwares_micropython_and_stale_uf2(self):
+        self.init()
+
+        class FirmwareManifestError(Exception):
+            pass
+
+        def load(path):
+            if "mpy" in path:
+                return {"version": "0.1.0", "kind": "micropython", "app": "dummy", "targets": []}
+            return {
+                "version": "0.1.0",
+                "kind": "uf2",
+                "app": "dummy",
+                "targets": ["pico_w"],
+            }
+
+        evaluate_mock = Mock(
+            return_value={
+                "status": "stale",
+                "message": "rebuild needed",
+                "version": "0.1.0",
+            }
+        )
+        self.module._Developer__import_firmware_manifest = Mock(
+            return_value={
+                "AUTHOR_MANIFEST_NAME": "firmware.manifest",
+                "BUILD_DIR": ".build",
+                "DIST_DIR": ".dist",
+                "KIND_UF2": "uf2",
+                "MANIFEST_EXT": ".manifest",
+                "UF2_STATUS_FRESH": "fresh",
+                "UF2_STATUS_NA": "n/a",
+                "ZIP_EXT": ".zip",
+                "FirmwareManifestError": FirmwareManifestError,
+                "evaluate_uf2_build_status": evaluate_mock,
+                "load_author_manifest": Mock(side_effect=load),
+                "validate_source_layout": Mock(),
+            }
+        )
+
+        with (
+            patch("backend.developer.os.path.isdir", return_value=True),
+            patch("backend.developer.os.listdir", return_value=["mpy_app", "led_blink"]),
+        ):
+            result = self.module._Developer__check_firmwares("dummy")
+
+        kinds = {item["kind"] for item in result["items"]}
+        self.assertIn("micropython", kinds)
+        self.assertIn("uf2", kinds)
+        self.assertFalse(result["uf2_ready"])
+        self.assertTrue(any("UF2 build required" in w for w in result["warnings"]))
+
+    def test_enrich_changelog_gate_edge_cases(self):
+        self.init()
+        # Non-dict → no-op
+        self.module._Developer__enrich_changelog_gate(None, {})
+        changelog = {"unreleased": False, "version": None, "errors": [], "warnings": []}
+        self.module._Developer__enrich_changelog_gate(changelog, {"metadata": {}})
+        self.assertTrue(any("Could not read a version" in e for e in changelog["errors"]))
+        changelog = {
+            "unreleased": False,
+            "version": "1.0.0",
+            "errors": [],
+            "warnings": [],
+        }
+        self.module._Developer__enrich_changelog_gate(changelog, {"metadata": {}})
+        self.assertTrue(any("MODULE_VERSION" in e for e in changelog["errors"]))
+
+    def test_publish_application_uses_last_build_version(self):
+        self.init()
+        self.module._Developer__last_application_build = {"version": "9.9.9"}
+        result = self.module.publish_application("demo", None)
+        self.assertEqual(result["version"], "9.9.9")
+
+    @patch("backend.developer.Console")
+    def test_generate_documentation_check_without_data_key(self, console_mock):
+        self.init()
+        console_mock.return_value.command.side_effect = [
+            {"returncode": 0, "stdout": ['{"ok": true}'], "stderr": []},
+            {"returncode": 0, "stdout": ['{"commands": {}}'], "stderr": []},
+        ]
+        result = self.module.generate_documentation("dummy")
+        self.assertEqual(result["check"], {"commands": {}})
+
+    @patch.object(Developer, "_Developer__read_pico_sdk_info", side_effect=RuntimeError("x"))
+    def test_firmware_end_callback_save_exception(self, _read):
+        self.init()
+        self.module._Developer__firmware_task = Mock()
+        self.module._Developer__firmware_task_kind = "pico_sdk"
+        self.module._Developer__pico_progress_terminal = False
+        # Should not raise despite read failure after success.
+        self.module._Developer__firmware_end_callback(0, False)
+
+    @patch.object(
+        Developer,
+        "_Developer__read_pico_sdk_info",
+        return_value=["not", "a", "dict"],
+    )
+    def test_pico_sdk_info_non_dict(self, _read):
+        self.init()
+        self.module._set_config_field = Mock()
+        info = self.module.pico_sdk_info()
+        self.assertEqual(info, ["not", "a", "dict"])
+
+    @patch("backend.developer.Console")
+    def test_pico_sdk_uninstall_invalid_json_defaults(self, console_mock):
+        self.init()
+        console_mock.return_value.command.return_value = {
+            "returncode": 0,
+            "killed": False,
+            "stdout": ["not-json"],
+            "stderr": [],
+        }
+        self.module._set_config_field = Mock()
+        info = self.module.pico_sdk_uninstall()
+        self.assertFalse(info["installed"])
+
+    @patch("backend.developer.os.path.isdir", return_value=True)
+    def test_pico_firmware_flash_import_error(self, _isdir):
+        self.init()
+        # Setting the module to None makes `from … import` raise ImportError.
+        with patch.dict(
+            "sys.modules",
+            {"cleep.libs.internals.firmware_manifest": None},
+        ):
+            with self.assertRaises(CommandError) as cm:
+                self.module.pico_firmware_flash("demo", "hello")
+            self.assertIn("firmware_manifest", str(cm.exception))
+
+    @patch("backend.developer.os.makedirs")
+    @patch("backend.developer.os.path.isdir", return_value=True)
+    def test_pico_firmware_flash_manifest_error(self, _isdir, _makedirs):
+        self.init()
+        from cleep.libs.internals.firmware_manifest import FirmwareManifestError
+
+        with patch(
+            "cleep.libs.internals.firmware_manifest.build_firmware_package",
+            side_effect=FirmwareManifestError("bad package"),
+        ):
+            with self.assertRaises(CommandError) as cm:
+                self.module.pico_firmware_flash("demo", "hello")
+            self.assertIn("bad package", str(cm.exception))
 
 
 class TestsDeveloperDocsOutputEvent(unittest.TestCase):
@@ -1439,6 +2144,64 @@ class TestsDeveloperSyncFailedEvent(unittest.TestCase):
 
     def test_event_params(self):
         self.assertCountEqual(self.event.EVENT_PARAMS, [])
+
+
+class TestsDeveloperCheckProgressEvent(unittest.TestCase):
+    def setUp(self):
+        logging.basicConfig(
+            level=LOG_LEVEL,
+            format="%(asctime)s %(name)s:%(lineno)d %(levelname)s : %(message)s",
+        )
+        self.session = session.TestSession(self)
+        self.event = self.session.setup_event(DeveloperCheckProgressEvent)
+
+    def test_event_params(self):
+        self.assertCountEqual(
+            self.event.EVENT_PARAMS,
+            ["step", "label", "index", "total", "percent"],
+        )
+
+
+class TestsDeveloperFirmwareOutputEvent(unittest.TestCase):
+    def setUp(self):
+        logging.basicConfig(
+            level=LOG_LEVEL,
+            format="%(asctime)s %(name)s:%(lineno)d %(levelname)s : %(message)s",
+        )
+        self.session = session.TestSession(self)
+        self.event = self.session.setup_event(DeveloperFirmwareOutputEvent)
+
+    def test_event_params(self):
+        self.assertCountEqual(self.event.EVENT_PARAMS, ["messages"])
+
+
+class TestsDeveloperPicoProgressEvent(unittest.TestCase):
+    def setUp(self):
+        logging.basicConfig(
+            level=LOG_LEVEL,
+            format="%(asctime)s %(name)s:%(lineno)d %(levelname)s : %(message)s",
+        )
+        self.session = session.TestSession(self)
+        self.event = self.session.setup_event(DeveloperPicoProgressEvent)
+
+    def test_event_params(self):
+        self.assertCountEqual(
+            self.event.EVENT_PARAMS,
+            ["step", "label", "index", "total", "percent", "done"],
+        )
+
+
+class TestsDeveloperPublishRequestEvent(unittest.TestCase):
+    def setUp(self):
+        logging.basicConfig(
+            level=LOG_LEVEL,
+            format="%(asctime)s %(name)s:%(lineno)d %(levelname)s : %(message)s",
+        )
+        self.session = session.TestSession(self)
+        self.event = self.session.setup_event(DeveloperPublishRequestEvent)
+
+    def test_event_params(self):
+        self.assertCountEqual(self.event.EVENT_PARAMS, ["module", "version"])
 
 
 if __name__ == "__main__":
