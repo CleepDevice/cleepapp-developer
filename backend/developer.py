@@ -24,7 +24,7 @@ class Developer(CleepModule):
     """
 
     MODULE_AUTHOR = "Cleep"
-    MODULE_VERSION = "3.3.1"
+    MODULE_VERSION = "4.0.0"
     MODULE_DEPS = []
     MODULE_DESCRIPTION = "Helps you to develop Cleep applications."
     MODULE_LONGDESCRIPTION = "Developer module helps you to develop on Cleep installing \

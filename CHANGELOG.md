@@ -1,34 +1,14 @@
 # Changelog
 
-## [Unreleased]
-
-### Fixed
-
-- Development mode: enable/disable root+boot write once per session (re-selecting an app no longer bumps the filesystem write refcount and leaves RO stuck off)
-- Create-app: pass `modcreate`/`modsync` as argv lists so descriptions/URLs with quotes cannot break the shell; dedupe `--dep`; give modsync a 60s timeout (default Console kill was 2s)
-- Docs / remotedev cleanup: raise Console timeouts past the 2s default (`moddoc` 60s, `modcheckdoc` 30s, pip uninstall 60s)
-- Frontend: deregister `$rootScope` watches/`$on` on destroy; do not replay stale Pico SDK done/failed toasts when re-entering the page; ignore duplicate `developer.sync.started` so blockUI refcount cannot stick open
-- Release Download: do not treat browser download as a Promise (cancel/error left `loading` stuck and all buttons disabled)
+## [4.0.0] - 2026-12-06
 
 ### Changed
 
 - Tooling parity with mandatory apps: `pyproject.toml` (black/isort), `.pre-commit-config.yaml`, `.codacy.yml`, leaner `.gitignore`, pytest warning filter
 - Backend unit tests at 100% coverage (events + developer module)
-
-### Changed
-
 - Firmware tab: one `config-buttons` row per firmware (folder + UF2/MicroPython, status subtitle, Build + Flash); drop Build all and config-list
 - Firmware tab: single header banner for all errors/warnings (disk, tools, UF2 status); SDK Install/Update/Uninstall locked during UF2 build
 - Release analyze: show firmwares as a config comment count; Build only builds; separate Download; Publish (Desktop embed) emits `developer.publish.request`
-
-### Added
-
-- Firmware Flash: package slug under `APP_FIRMWARE_ROOT` and emit `update.module.firmware` so CleepDesktop can download and Flash Pico
-- Firmware rows show board + version next to the slug (`hello_cleep (UF2 · pico_w · v0.1.0)`)
-- `publish_application` + `developer.publish.request` for CleepDesktop market / Discord interest flow
-
-### Changed
-
 - Require `cleepcli==1.49.8` (incremental Pico builds via `.build/cmake-env.json`)
 - Firmware tab: UF2 section first, then “Pico UF2 compilation tools”; Install / Update / Uninstall share one `config-buttons` row
 - Tools status: `ready` / `incomplete` / `not installed` (no misleading “installed” when apt tools missing); disk alerts as error/warning notes only
@@ -58,6 +38,9 @@
 
 ### Added
 
+- Firmware Flash: package slug under `APP_FIRMWARE_ROOT` and emit `update.module.firmware` so CleepDesktop can download and Flash Pico
+- Firmware rows show board + version next to the slug (`hello_cleep (UF2 · pico_w · v0.1.0)`)
+- `publish_application` + `developer.publish.request` for CleepDesktop market / Discord interest flow
 - Create-app wizard Usage step: optional Dependencies multi-select (installed non-core apps → `MODULE_DEPS` via `modcreate --dep`)
 - Create-app wizard Infos step: short/long description + website URL (`MODULE_DESCRIPTION` / `MODULE_LONGDESCRIPTION` / `MODULE_URLSITE`)
 - Create-app wizard Companion step: choose UF2 (C/C++) or MicroPython companion (`modcreate --firmware`)
@@ -86,6 +69,11 @@
 - God mode no longer leaves multiple apps marked selected in the module list (resync select after options grow)
 - Stop restart loop: ensure uses `watchsvc install` without `--restart-if-active` (CLI restarts watch after pip when the binary is newer than the running process)
 - Stop restart loop: do not `pkill -f "cleep-cli watch"` on ensure — that SIGKILLed the durable `cleep-watch` unit every boot (catch-up → restart Cleep)
+- Development mode: enable/disable root+boot write once per session (re-selecting an app no longer bumps the filesystem write refcount and leaves RO stuck off)
+- Create-app: pass `modcreate`/`modsync` as argv lists so descriptions/URLs with quotes cannot break the shell; dedupe `--dep`; give modsync a 60s timeout (default Console kill was 2s)
+- Docs / remotedev cleanup: raise Console timeouts past the 2s default (`moddoc` 60s, `modcheckdoc` 30s, pip uninstall 60s)
+- Frontend: deregister `$rootScope` watches/`$on` on destroy; do not replay stale Pico SDK done/failed toasts when re-entering the page; ignore duplicate `developer.sync.started` so blockUI refcount cannot stick open
+- Release Download: do not treat browser download as a Promise (cancel/error left `loading` stuck and all buttons disabled)
 
 ## [3.3.1] - 2026-11-11
 
