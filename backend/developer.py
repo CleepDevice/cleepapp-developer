@@ -1868,7 +1868,7 @@ class Developer(CleepModule):
 
         output_dir = os.path.join(CleepModule.APP_FIRMWARE_ROOT, module_name)
         try:
-            os.makedirs(output_dir, exist_ok=True)
+            self.cleep_filesystem.mkdirs(output_dir)
             built = build_firmware_package(source_dir, output_dir)
         except FirmwareManifestError as error:
             raise CommandError(str(error)) from error

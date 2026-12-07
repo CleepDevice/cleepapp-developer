@@ -1201,10 +1201,9 @@ class TestDeveloper(unittest.TestCase):
         cmd = start_mock.call_args[0][0]
         self.assertIn('--version "%s"' % self.module.PICO_SDK_VERSION, cmd)
 
-    @patch("backend.developer.os.makedirs")
     @patch("backend.developer.os.path.isdir", return_value=True)
     @patch("cleep.libs.internals.firmware_manifest.build_firmware_package")
-    def test_pico_firmware_flash_publishes_and_emits(self, build_mock, _isdir_mock, _makedirs_mock):
+    def test_pico_firmware_flash_publishes_and_emits(self, build_mock, _isdir_mock):
         self.init()
         build_mock.return_value = {
             "id": "hello_v1.0.0",
@@ -1225,6 +1224,7 @@ class TestDeveloper(unittest.TestCase):
 
         result = self.module.pico_firmware_flash("demo", "hello")
 
+        self.module.cleep_filesystem.mkdirs.assert_called()
         self.assertEqual(result["id"], "hello_v1.0.0")
         self.assertEqual(result["hash"], "sha256:abc")
         self.assertEqual(result["urls"]["zip"], "/firmware/demo/hello_v1.0.0.zip")
@@ -1828,9 +1828,12 @@ class TestDeveloper(unittest.TestCase):
         result = self.module.pico_firmware_status("demo")
         self.assertEqual(result["module"], "demo")
 
-    @patch("backend.developer.os.makedirs", side_effect=OSError("disk"))
     @patch("backend.developer.os.path.isdir", return_value=True)
-    def test_pico_firmware_flash_oserror(self, _isdir, _makedirs):
+    @patch(
+        "cleep.libs.internals.firmware_manifest.build_firmware_package",
+        side_effect=OSError("disk"),
+    )
+    def test_pico_firmware_flash_oserror(self, _build, _isdir):
         self.init()
         with self.assertRaises(CommandError):
             self.module.pico_firmware_flash("demo", "hello")
@@ -2053,9 +2056,8 @@ class TestDeveloper(unittest.TestCase):
                 self.module.pico_firmware_flash("demo", "hello")
             self.assertIn("firmware_manifest", str(cm.exception))
 
-    @patch("backend.developer.os.makedirs")
     @patch("backend.developer.os.path.isdir", return_value=True)
-    def test_pico_firmware_flash_manifest_error(self, _isdir, _makedirs):
+    def test_pico_firmware_flash_manifest_error(self, _isdir):
         self.init()
         from cleep.libs.internals.firmware_manifest import FirmwareManifestError
 
