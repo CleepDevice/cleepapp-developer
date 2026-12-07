@@ -579,16 +579,28 @@ class Developer(CleepModule):
         Create new application skel
 
         Args:
-            module_name (string): module name
-            base_class (string): core base class
-            category (string): market category
-            tags (list): optional MODULE_TAGS
-            deps (list): optional MODULE_DEPS (other Cleep apps)
-            description (string): optional MODULE_DESCRIPTION
-            long_description (string): optional MODULE_LONGDESCRIPTION
-            url (string): optional MODULE_URLSITE
-            firmware (string): optional firmware kind (``uf2`` or ``micropython``)
-            with_firmware (bool): deprecated alias for ``firmware="uf2"``
+            module_name (str): module name
+            base_class (str, optional): core base class. Defaults to CleepModule.
+            category (str, optional): market category. Defaults to APPLICATION.
+            tags (list, optional): MODULE_TAGS. Defaults to None::
+
+                [
+                    tag (str): market tag,
+                    ...
+                ]
+
+            deps (list, optional): MODULE_DEPS (other Cleep apps). Defaults to None::
+
+                [
+                    module (str): dependency module name,
+                    ...
+                ]
+
+            description (str, optional): MODULE_DESCRIPTION. Defaults to None.
+            long_description (str, optional): MODULE_LONGDESCRIPTION. Defaults to None.
+            url (str, optional): MODULE_URLSITE. Defaults to None.
+            firmware (str, optional): firmware kind (``uf2`` or ``micropython``). Defaults to None.
+            with_firmware (bool, optional): deprecated alias for ``firmware="uf2"``. Defaults to False.
 
         Raises:
             CommandError: if command failed
@@ -1008,11 +1020,20 @@ class Developer(CleepModule):
         Check application content
 
         Args:
-            module_name (string): module name
+            module_name (str): module name
 
         Returns:
-            dict: check results for backend/frontend/scripts/tests/changelog/
-                breaking_changes/firmwares
+            dict: check results for backend/frontend/scripts/tests/changelog/breaking_changes/firmwares::
+
+                {
+                    backend (dict): backend check report (errors/warnings/…),
+                    frontend (dict): frontend check report,
+                    scripts (dict): scripts check report,
+                    tests (dict): tests check report,
+                    changelog (dict): changelog check report,
+                    breaking_changes (dict): breaking changes report,
+                    firmwares (dict): firmwares check report,
+                }
         """
         # check parameters
         if module_name is None or len(module_name) == 0:
@@ -1144,10 +1165,16 @@ class Developer(CleepModule):
 
         Args:
             module_name (str): module name
-            version (str): optional version string (MODULE_VERSION)
+            version (str, optional): version string (MODULE_VERSION). Defaults to None.
 
         Returns:
-            dict: ``{started: True, module, version}``
+            dict: publish request acknowledgment::
+
+                {
+                    started (bool): True when the Desktop publish request was emitted,
+                    module (str): module name,
+                    version (str): version string (may be empty),
+                }
         """
         if not module_name:
             raise MissingParameter('Parameter "module_name" is missing')
@@ -1653,7 +1680,21 @@ class Developer(CleepModule):
         Also persists the snapshot in module config for the next UI load.
 
         Returns:
-            dict: SDK info
+            dict: SDK info::
+
+                {
+                    installed (bool): True if Pico SDK is installed,
+                    path (str): SDK install path,
+                    revision (str): git revision,
+                    version (str): reported SDK version,
+                    requested_version (str): version requested at install,
+                    pinned_version (str): version pinned by this developer app,
+                    updated_at (str): last update timestamp,
+                    toolchain_ok (bool): True if apt toolchain looks complete,
+                    disk_free_bytes (int): free disk space in bytes,
+                    disk_required_bytes (int): required disk space in bytes,
+                    disk_ok (bool): True if free space is sufficient,
+                }
         """
         info = self.__read_pico_sdk_info()
         if isinstance(info, dict):
@@ -1703,7 +1744,11 @@ class Developer(CleepModule):
         Uninstall Pico SDK.
 
         Returns:
-            dict: SDK info after uninstall
+            dict: SDK info after uninstall::
+
+                {
+                    installed (bool): False after a successful uninstall,
+                }
         """
         console = Console()
         cmd = self.CLI_PICO_SDK_UNINSTALL_CMD % self.CLI
@@ -1725,7 +1770,16 @@ class Developer(CleepModule):
             module_name (str): module name
 
         Returns:
-            dict: status payload
+            dict: status payload::
+
+                {
+                    module (str): module name,
+                    uf2_ready (bool): True when all UF2 firmwares are built,
+                    uf2_blocking (list): blocking firmware slugs,
+                    items (list): per-firmware status items,
+                    count (int): firmware count,
+                    cli_error (str): CLI error message when falling back locally,
+                }
         """
         if not module_name:
             raise MissingParameter('Parameter "module_name" is missing')
@@ -1751,7 +1805,7 @@ class Developer(CleepModule):
 
         Args:
             module_name (str): module name
-            firmware (str): optional firmware slug
+            firmware (str, optional): firmware slug under ``firmwares/``. Defaults to None.
         """
         if not module_name:
             raise MissingParameter('Parameter "module_name" is missing')
@@ -1778,7 +1832,22 @@ class Developer(CleepModule):
             firmware (str): firmware folder slug under ``firmwares/``
 
         Returns:
-            dict: published firmware descriptor (id, hash, urls, …)
+            dict: published firmware descriptor::
+
+                {
+                    id (str): firmware package id,
+                    hash (str): package hash,
+                    name (str): display name,
+                    app (str): module name,
+                    version (str): firmware version,
+                    firmware_version (str): firmware version alias,
+                    kind (str): firmware kind (uf2/micropython/…),
+                    date (str): build date,
+                    targets (list): target board ids,
+                    requires_bootsel (bool): True when BOOTSEL flash is required,
+                    description (str): firmware description,
+                    urls (dict): download urls for zip and manifest,
+                }
         """
         if not module_name:
             raise MissingParameter('Parameter "module_name" is missing')
