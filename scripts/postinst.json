@@ -1,7 +1,7 @@
 {
   "version": 1,
   "pip": [
-    "cleepcli>=1.50.11",
+    "cleepcli>=1.50.12",
     "mock==5.2.0"
   ]
 }
