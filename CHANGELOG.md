@@ -9,7 +9,8 @@
 - Firmware tab: one `config-buttons` row per firmware (folder + UF2/MicroPython, status subtitle, Build + Flash); drop Build all and config-list
 - Firmware tab: single header banner for all errors/warnings (disk, tools, UF2 status); SDK Install/Update/Uninstall locked during UF2 build
 - Release analyze: show firmwares as a config comment count; Build only builds; separate Download; Publish (Desktop embed) emits `developer.publish.request`
-- Require `cleepcli==1.49.8` (incremental Pico builds via `.build/cmake-env.json`)
+- Require `cleepcli>=1.50.10` (RPC docs for breaking-changes / moddoc after `cimodinstall` kills Cleep; still covers Pico incremental builds)
+- Drop hard pin `cleepcli==1.49.8` in `postinst.json` — it downgraded the CI-upgraded CLI and brought back `cidoc` SIGKILL `-9` on breaking-changes
 - Firmware tab: UF2 section first, then “Pico UF2 compilation tools”; Install / Update / Uninstall share one `config-buttons` row
 - Tools status: `ready` / `incomplete` / `not installed` (no misleading “installed” when apt tools missing); disk alerts as error/warning notes only
 - Persist last Pico SDK status in `developer.conf` (`picosdk`) so Firmware tab buttons/status work without Refresh
