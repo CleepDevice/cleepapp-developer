@@ -4,6 +4,13 @@
 
 ### Changed
 
+- Require `cleepcli>=1.50.20` (`modtestscov --threshold` human report parse; avoids false exit 1 after green unit tests)
+- Tests tab: print coverage once (drop `modtests --coverage`; gate step still runs `modtestscov --threshold 7`)
+- Require `cleepcli>=1.50.19` (pytest `-v` + unbuffered output for live test console)
+- Analyze: also run `modcheckpragma` + `modcheckfilesystem` with actionable error messages (no long test/doc runs)
+- Tests tab: aim for **70%** coverage (CI gate); checkbox to run functional tests after unit tests; toast warning when coverage is below the release threshold
+- Launch tests: install `tests/requirements.txt` via CLI, then unit tests + `modtestscov --threshold 7`
+- Tests console: flush every 0.5s (like firmware) + phase markers (`unit` / `coverage` / `functional`) so the UI is not stuck on “Please wait…”
 - Tooling parity with mandatory apps: `pyproject.toml` (black/isort), `.pre-commit-config.yaml`, `.codacy.yml`, leaner `.gitignore`, pytest warning filter
 - Backend unit tests at 100% coverage (events + developer module)
 - Firmware tab: one `config-buttons` row per firmware (folder + UF2/MicroPython, status subtitle, Build + Flash); drop Build all and config-list
@@ -55,6 +62,7 @@
 
 ### Fixed
 
+- Release Build: show the real cleep-cli error in a persistent note (not a fleeting toast); surface last stderr/stdout line instead of “Check Cleep logs”
 - Pico SDK install end: no longer sets global `loading` (all buttons stayed disabled) while refreshing status; cap console lines; dedupe done progress
 - Pico SDK status/info JSON parse (pretty-printed CLI output broke Refresh)
 - Components showcase: restore `md-dynamic-height` (same as developer `config-tabs`) so tab slide animation works without the vertical offset from `position:static` panels

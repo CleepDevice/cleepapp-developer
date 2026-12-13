@@ -85,6 +85,14 @@
                     <config-section cl-title="Breaking changes errors" cl-icon="alert-octagon"></config-section>
                     <config-list cl-items="$ctrl.checkData.breaking_changes.errors" cl-empty=""></config-list>
                 </div>
+                <div ng-if="$ctrl.checkData.pragma.errors.length">
+                    <config-section cl-title="Pragma budget errors" cl-icon="code-braces"></config-section>
+                    <config-list cl-items="$ctrl.checkData.pragma.errors" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.filesystem.errors.length">
+                    <config-section cl-title="Filesystem errors" cl-icon="harddisk"></config-section>
+                    <config-list cl-items="$ctrl.checkData.filesystem.errors" cl-empty=""></config-list>
+                </div>
                 <div ng-if="$ctrl.checkData.firmwares.errors.length">
                     <config-section cl-title="Firmwares errors" cl-icon="chip"></config-section>
                     <config-list cl-items="$ctrl.checkData.firmwares.errors" cl-empty=""></config-list>
@@ -113,6 +121,14 @@
                 <div ng-if="$ctrl.checkData.breaking_changes.warnings.length">
                     <config-section cl-title="Breaking changes warnings" cl-icon="alert-octagon"></config-section>
                     <config-list cl-items="$ctrl.checkData.breaking_changes.warnings" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.pragma.warnings.length">
+                    <config-section cl-title="Pragma budget warnings" cl-icon="code-braces"></config-section>
+                    <config-list cl-items="$ctrl.checkData.pragma.warnings" cl-empty=""></config-list>
+                </div>
+                <div ng-if="$ctrl.checkData.filesystem.warnings.length">
+                    <config-section cl-title="Filesystem warnings" cl-icon="harddisk"></config-section>
+                    <config-list cl-items="$ctrl.checkData.filesystem.warnings" cl-empty=""></config-list>
                 </div>
                 <div ng-if="$ctrl.checkData.firmwares.warnings.length">
                     <config-section cl-title="Firmwares warnings" cl-icon="chip"></config-section>
@@ -156,6 +172,12 @@
                     cl-icon="alert-circle"
                     cl-note="{{ $ctrl.buildBlockedNote() }}"
                 ></config-note>
+                <config-note
+                    ng-if="$ctrl.buildError"
+                    cl-type="error"
+                    cl-icon="alert-circle"
+                    cl-note="<b>Build failed:</b><br>{{ $ctrl.buildError }}"
+                ></config-note>
                 <config-button
                     cl-title="Build application package"
                     cl-subtitle="Creates the installable archive on the device"
@@ -195,11 +217,17 @@
             <config-note
                 cl-type="info"
                 cl-icon="information"
-                cl-note="Unit tests are required to publish an application. Aim for at least 60% coverage."
+                cl-note="Unit tests are required to publish. CI requires at least 70% coverage (and will fail the release otherwise)."
             ></config-note>
+            <config-checkbox
+                cl-title="Also run functional tests"
+                cl-caption="After unit tests, run pytest -m functional (empty suite is OK)"
+                cl-model="$ctrl.includeFunctionalTests"
+                cl-disabled="$ctrl.loading || !$ctrl.config.moduleInDev"
+            ></config-checkbox>
             <config-button
                 cl-title="Run unit tests"
-                cl-subtitle="Execute tests from the application tests/ directory"
+                cl-subtitle="Installs tests/requirements.txt if present, then runs unit tests and checks the 70% coverage gate"
                 cl-click="$ctrl.launchTests()"
                 cl-disabled="$ctrl.loading || !$ctrl.config.moduleInDev"
                 cl-btn-icon="play"

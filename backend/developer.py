@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from threading import Timer
 
 from cleep.core import CleepModule
 from cleep.exception import CommandError, InvalidParameter, MissingParameter
@@ -66,6 +67,8 @@ class Developer(CleepModule):
     # Also flush firmware console on a timer so the UI stays responsive without
     # one-event-per-line storms.
     FIRMWARE_FLUSH_INTERVAL_S = 0.5
+    # Same for tests console (pytest can be quiet for long stretches between lines).
+    TESTS_FLUSH_INTERVAL_S = 0.5
     # cleep-cli pico sdk install/update step markers (stdout)
     PICO_STEP_RE = re.compile(r"^CLEEP_PICO_STEP:(\d+)/(\d+):([^:]+):(.*)$")
     # Drop git/apt percent redraws that survived quiet CLI flags (and other tools).
@@ -91,7 +94,12 @@ class Developer(CleepModule):
     CLI_COREGET_CMD = CLI + " coreget"
     # Developer workspace root (cleep-cli REPO_DIR). Created once; Desktop sync owns it after.
     REPO_DIR = "/root/cleep-dev"
-    CLI_TESTS_CMD = '%s modtests --module "%s" --coverage'
+    # No --coverage here: the release-gate modtestscov step prints the report once.
+    CLI_TESTS_CMD = '%s modtests --module "%s"'
+    CLI_TESTS_FUNCTIONAL_CMD = '%s modtests --module "%s" --functional'
+    # Coverage score is 0–10 (70% => 7). Exit 2 from modtestscov means below gate.
+    COVERAGE_RELEASE_THRESHOLD = 7
+    CLI_TESTS_COV_THRESHOLD_CMD = '%s modtestscov --module "%s" --threshold %s'
     # coverage no-ctracer noise (warning line + source line re-logged by cleep-cli)
     COVERAGE_CTRACER_NOISE_MARKERS = (
         "no-ctracer",
@@ -129,6 +137,8 @@ class Developer(CleepModule):
     CLI_CHECK_CHANGELOG_CMD = '%s modcheckchangelog --module "%s" --json'
     CLI_CHECK_DOC_CMD = '%s modcheckdoc --module "%s" --json'
     CLI_CHECK_BREAKING_CHANGES_CMD = '%s modcheckbreakingchanges --module "%s" --json'
+    CLI_CHECK_PRAGMA_CMD = '%s modcheckpragma --module "%s" --json'
+    CLI_CHECK_FILESYSTEM_CMD = '%s modcheckfilesystem --module "%s" --json'
     CLI_BUILD_APP_CMD = '%s modbuild --module "%s"'
     # Pico SDK git tag/ref pinned by this developer release (not master).
     # Bump via a new cleepapp-developer publication after validating on CleepOs.
@@ -158,6 +168,8 @@ class Developer(CleepModule):
         self.__last_application_build = None
         self.__tests_task = None
         self.__tests_buffer = []
+        self.__tests_last_flush = 0.0
+        self.__tests_flush_timer = None
         self.__docs_task = None
         self.__docs_buffer = []
         self.__firmware_task = None
@@ -1023,17 +1035,8 @@ class Developer(CleepModule):
             module_name (str): module name
 
         Returns:
-            dict: check results for backend/frontend/scripts/tests/changelog/breaking_changes/firmwares::
-
-                {
-                    backend (dict): backend check report (errors/warnings/…),
-                    frontend (dict): frontend check report,
-                    scripts (dict): scripts check report,
-                    tests (dict): tests check report,
-                    changelog (dict): changelog check report,
-                    breaking_changes (dict): breaking changes report,
-                    firmwares (dict): firmwares check report,
-                }
+            dict: check results for backend/frontend/scripts/tests/changelog/
+            breaking_changes/pragma/filesystem/firmwares
         """
         # check parameters
         if module_name is None or len(module_name) == 0:
@@ -1046,9 +1049,11 @@ class Developer(CleepModule):
             ("backend", "Checking backend…"),
             ("frontend", "Checking frontend…"),
             ("scripts", "Checking scripts…"),
-            ("tests", "Checking tests…"),
+            ("tests", "Checking tests layout…"),
             ("changelog", "Checking changelog…"),
             ("breaking_changes", "Detecting breaking changes…"),
+            ("pragma", "Checking pragma: no cover budget…"),
+            ("filesystem", "Checking unmanaged filesystem writes…"),
             ("firmwares", "Checking firmwares…"),
         )
         total = len(steps)
@@ -1056,31 +1061,36 @@ class Developer(CleepModule):
         self.__emit_check_progress(steps[0][0], steps[0][1], 0, total)
         backend_result = self.__cli_check(
             self.CLI_CHECK_BACKEND_CMD % (self.CLI, module_name),
-            "Backend source code check failed",
+            "Backend source code check failed — run: cleep-cli modcheckbackend --module "
+            f'"{module_name}"',
         )
 
         self.__emit_check_progress(steps[1][0], steps[1][1], 1, total)
         frontend_result = self.__cli_check(
             self.CLI_CHECK_FRONTEND_CMD % (self.CLI, module_name),
-            "Frontend source code check failed",
+            "Frontend source code check failed — run: cleep-cli modcheckfrontend --module "
+            f'"{module_name}"',
         )
 
         self.__emit_check_progress(steps[2][0], steps[2][1], 2, total)
         scripts_result = self.__cli_check(
             self.CLI_CHECK_SCRIPTS_CMD % (self.CLI, module_name),
-            "Scripts check failed",
+            "Scripts check failed — run: cleep-cli modcheckscripts --module "
+            f'"{module_name}"',
         )
 
         self.__emit_check_progress(steps[3][0], steps[3][1], 3, total)
         tests_result = self.__cli_check(
             self.CLI_CHECK_TESTS_CMD % (self.CLI, module_name),
-            "Tests check failed",
+            "Tests layout check failed — run: cleep-cli modchecktests --module "
+            f'"{module_name}"',
         )
 
         self.__emit_check_progress(steps[4][0], steps[4][1], 4, total)
         changelog_result = self.__cli_check(
             self.CLI_CHECK_CHANGELOG_CMD % (self.CLI, module_name),
-            "Changelog check failed",
+            "Changelog check failed — run: cleep-cli modcheckchangelog --module "
+            f'"{module_name}"',
         )
 
         self.__emit_check_progress(steps[5][0], steps[5][1], 5, total)
@@ -1088,6 +1098,20 @@ class Developer(CleepModule):
         breaking_changes_result = self.detect_breaking_changes(module_name)
 
         self.__emit_check_progress(steps[6][0], steps[6][1], 6, total)
+        pragma_result = self.__cli_check(
+            self.CLI_CHECK_PRAGMA_CMD % (self.CLI, module_name),
+            "Pragma budget check failed — run: cleep-cli modcheckpragma --module "
+            f'"{module_name}" (max 1 "# pragma: no cover" per 150 source lines)',
+        )
+
+        self.__emit_check_progress(steps[7][0], steps[7][1], 7, total)
+        filesystem_result = self.__cli_check(
+            self.CLI_CHECK_FILESYSTEM_CMD % (self.CLI, module_name),
+            "Filesystem check failed — run: cleep-cli modcheckfilesystem --module "
+            f'"{module_name}" (use self.cleep_filesystem for writes under APP_*)',
+        )
+
+        self.__emit_check_progress(steps[8][0], steps[8][1], 8, total)
         firmwares_result = self.__check_firmwares(module_name)
 
         self.__enrich_changelog_gate(changelog_result, backend_result)
@@ -1103,6 +1127,14 @@ class Developer(CleepModule):
                 "errors": breaking_changes_result.get("errors") or [],
                 "warnings": breaking_changes_result.get("warnings") or [],
                 "breaking_changes": breaking_changes_result.get("breaking_changes", False),
+            },
+            "pragma": {
+                "errors": pragma_result.get("errors") or [],
+                "warnings": pragma_result.get("warnings") or [],
+            },
+            "filesystem": {
+                "errors": filesystem_result.get("errors") or [],
+                "warnings": filesystem_result.get("warnings") or [],
             },
             "firmwares": firmwares_result,
         }
@@ -1125,13 +1157,17 @@ class Developer(CleepModule):
         res = console.command(cmd, 60.0)
         self.logger.info("Build app result: %s | %s", res["stdout"], res["stderr"])
         if res["returncode"] != 0:
-            raise CommandError("Error building application. Check Cleep logs.")
+            raise CommandError(
+                self.__cli_failure_message(res, "Error building application. Check Cleep logs.")
+            )
 
         try:
             self.__last_application_build = json.loads(res["stdout"][0])
         except Exception as error:
             self.logger.exception('Error parsing app build command "%s" output', cmd)
-            raise CommandError("Error building application. Check Cleep logs.") from error
+            raise CommandError(
+                self.__cli_failure_message(res, "Error building application. Check Cleep logs.")
+            ) from error
 
     def download_application(self):
         """
@@ -1191,6 +1227,54 @@ class Developer(CleepModule):
         )
         return {"started": True, "module": module_name, "version": version_str}
 
+    def __flush_tests_buffer(self):
+        if not self.__tests_buffer:
+            return
+        self.tests_output_event.send(
+            params={"messages": list(self.__tests_buffer)},
+            to="rpc",
+            render=False,
+        )
+        del self.__tests_buffer[:]
+        self.__tests_last_flush = time.time()
+
+    def __maybe_flush_tests_buffer(self, force=False):
+        if not self.__tests_buffer:
+            return
+        due = (
+            force
+            or len(self.__tests_buffer) >= self.BUFFER_SIZE
+            or (time.time() - self.__tests_last_flush >= self.TESTS_FLUSH_INTERVAL_S)
+        )
+        if due:
+            self.__flush_tests_buffer()
+
+    def __stop_tests_flush_timer(self):
+        timer = self.__tests_flush_timer
+        self.__tests_flush_timer = None
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+
+    def __start_tests_flush_timer(self):
+        self.__stop_tests_flush_timer()
+        self.__tests_last_flush = time.time()
+
+        def _tick():
+            self.__tests_flush_timer = None
+            if self.__tests_task is None:
+                return
+            self.__maybe_flush_tests_buffer()
+            self.__tests_flush_timer = Timer(self.TESTS_FLUSH_INTERVAL_S, _tick)
+            self.__tests_flush_timer.daemon = True
+            self.__tests_flush_timer.start()
+
+        self.__tests_flush_timer = Timer(self.TESTS_FLUSH_INTERVAL_S, _tick)
+        self.__tests_flush_timer.daemon = True
+        self.__tests_flush_timer.start()
+
     def __tests_callback(self, stdout, stderr):
         """
         Tests cli outputs
@@ -1205,14 +1289,7 @@ class Developer(CleepModule):
             return
         self.logger.debug('Receive tests cmd message: "%s"', message)
         self.__tests_buffer.append(message)
-        # send every 10 lines to prevent bus from dropping messages
-        if len(self.__tests_buffer) % self.BUFFER_SIZE == 0:
-            self.tests_output_event.send(
-                params={"messages": self.__tests_buffer[: self.BUFFER_SIZE]},
-                to="rpc",
-                render=False,
-            )
-            del self.__tests_buffer[: self.BUFFER_SIZE]
+        self.__maybe_flush_tests_buffer()
 
     def __tests_end_callback(self, return_code, killed):
         """
@@ -1227,16 +1304,25 @@ class Developer(CleepModule):
             return_code,
             killed,
         )
-        self.tests_output_event.send(
-            params={"messages": self.__tests_buffer[: self.BUFFER_SIZE]},
-            to="rpc",
-            render=False,
-        )
-        del self.__tests_buffer[: self.BUFFER_SIZE]
+        self.__stop_tests_flush_timer()
         self.__tests_task = None
+        self.__flush_tests_buffer()
 
         if return_code == 0:
             self.tests_output_event.send(params={"messages": "===== Done ====="}, to="rpc", render=False)
+        elif return_code == 2:
+            # modtestscov exit 2: coverage below release threshold (not a hard crash)
+            self.tests_output_event.send(
+                params={
+                    "messages": (
+                        "===== Coverage below release threshold "
+                        f"({int(self.COVERAGE_RELEASE_THRESHOLD * 10)}%) — "
+                        "improve unit tests before publishing ====="
+                    )
+                },
+                to="rpc",
+                render=False,
+            )
         else:
             self.tests_output_event.send(
                 params={"messages": f"===== Tests execution crashes (return code: {return_code}) ====="},
@@ -1244,19 +1330,46 @@ class Developer(CleepModule):
                 render=False,
             )
 
-    def launch_tests(self, module_name):
+    def launch_tests(self, module_name, include_functional=False):
         """
-        Launch unit tests
+        Launch unit tests, then coverage threshold check, optionally functional tests.
 
         Args:
             module_name (string): module name
+            include_functional (bool): also run ``modtests --functional`` after unit tests
         """
         if self.__tests_task:
             raise CommandError("Tests are already running")
 
-        cmd = self.CLI_TESTS_CMD % (self.CLI, module_name)
+        unit_cmd = self.CLI_TESTS_CMD % (self.CLI, module_name)
+        cov_cmd = self.CLI_TESTS_COV_THRESHOLD_CMD % (
+            self.CLI,
+            module_name,
+            self.COVERAGE_RELEASE_THRESHOLD,
+        )
+        # Preserve exit 2 from coverage gate; continue to functional when requested.
+        # shell: unit fail → exit its code; cov 1 → hard fail; cov 2 remembered; functional fail → exit its code.
+        parts = [
+            'echo "===== Phase: unit tests (installs tests/requirements.txt if present) ====="',
+            f"{unit_cmd} || exit $?",
+            'echo "===== Phase: coverage release gate (>=70%) ====="',
+            f"{cov_cmd}; cov_rc=$?",
+            'if [ "$cov_rc" -eq 1 ]; then exit 1; fi',
+        ]
+        if include_functional:
+            func_cmd = self.CLI_TESTS_FUNCTIONAL_CMD % (self.CLI, module_name)
+            parts.extend(
+                [
+                    'echo "===== Phase: functional tests ====="',
+                    f"{func_cmd} || exit $?",
+                ]
+            )
+        parts.append('exit "${cov_rc:-0}"')
+        cmd = " ; ".join(parts)
         self.logger.debug("Test cmd: %s", cmd)
+        self.__tests_buffer = []
         self.__tests_task = EndlessConsole(cmd, self.__tests_callback, self.__tests_end_callback)
+        self.__start_tests_flush_timer()
         self.__tests_task.start()
         self.tests_output_event.send(
             params={"messages": "Tests execution started. Please wait..."},
@@ -1276,7 +1389,9 @@ class Developer(CleepModule):
 
         cmd = self.CLI_TESTS_COV_CMD % (self.CLI, module_name)
         self.logger.debug("Test cov cmd: %s", cmd)
+        self.__tests_buffer = []
         self.__tests_task = EndlessConsole(cmd, self.__tests_callback, self.__tests_end_callback)
+        self.__start_tests_flush_timer()
         self.__tests_task.start()
 
     def __docs_callback(self, stdout, stderr):

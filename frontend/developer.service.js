@@ -117,13 +117,16 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
     };
 
     /**
-     * Launch unit tests
+     * Launch unit tests (and optional functional tests). Coverage gate is checked after unit tests.
      */
-    self.launchTests = function(moduleName) {
+    self.launchTests = function(moduleName, includeFunctional) {
         self.testsOutput.splice(0, self.testsOutput.length);
         self.testsRunning = true;
         self.testsLastResult = null;
-        return rpcService.sendCommand('launch_tests', 'developer', {'module_name': moduleName})
+        return rpcService.sendCommand('launch_tests', 'developer', {
+            'module_name': moduleName,
+            'include_functional': !!includeFunctional,
+        })
             .catch(function(err) {
                 self.testsRunning = false;
                 throw err;
@@ -151,6 +154,16 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
             if (text.indexOf('===== Done =====') !== -1) {
                 self.testsRunning = false;
                 self.testsLastResult = { ok: true };
+                $rootScope.$broadcast('developer.tests.finished', self.testsLastResult);
+                return;
+            }
+            if (text.indexOf('===== Coverage below release threshold') !== -1) {
+                self.testsRunning = false;
+                self.testsLastResult = {
+                    ok: true,
+                    warning: true,
+                    message: 'Coverage below 70% — not enough for a release (see console)',
+                };
                 $rootScope.$broadcast('developer.tests.finished', self.testsLastResult);
                 return;
             }

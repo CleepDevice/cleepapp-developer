@@ -613,6 +613,8 @@ class TestDeveloper(unittest.TestCase):
                     "changelog": "## [1.0.0]",
                     "unreleased": False,
                 },
+                {"errors": [], "warnings": [], "files": []},
+                {"errors": [], "warnings": [], "skipped": False},
             ]
         )
         self.module.detect_breaking_changes = Mock(
@@ -659,6 +661,8 @@ class TestDeveloper(unittest.TestCase):
                     "warnings": [],
                     "breaking_changes": False,
                 },
+                "pragma": {"errors": [], "warnings": []},
+                "filesystem": {"errors": [], "warnings": []},
                 "firmwares": {
                     "errors": [],
                     "warnings": [],
@@ -667,10 +671,10 @@ class TestDeveloper(unittest.TestCase):
                 },
             },
         )
-        self.assertEqual(self.module._Developer__cli_check.call_count, 5)
+        self.assertEqual(self.module._Developer__cli_check.call_count, 7)
         self.module.detect_breaking_changes.assert_called_once_with("dummy")
         self.module._Developer__check_firmwares.assert_called_once_with("dummy")
-        self.assertEqual(self.session.event_call_count("developer.check.progress"), 8)
+        self.assertEqual(self.session.event_call_count("developer.check.progress"), 10)
         last = self.session.get_last_event_params("developer.check.progress")
         self.assertEqual(last["step"], "done")
         self.assertEqual(last["percent"], 100)
@@ -688,6 +692,8 @@ class TestDeveloper(unittest.TestCase):
                     "changelog": "## [Unreleased]",
                     "unreleased": True,
                 },
+                {"errors": [], "warnings": [], "files": []},
+                {"errors": [], "warnings": [], "skipped": False},
             ]
         )
         self.module.detect_breaking_changes = Mock(
@@ -725,6 +731,8 @@ class TestDeveloper(unittest.TestCase):
                     "changelog": "## [1.0.0]",
                     "unreleased": False,
                 },
+                {"errors": [], "warnings": [], "files": []},
+                {"errors": [], "warnings": [], "skipped": False},
             ]
         )
         self.module.detect_breaking_changes = Mock(
@@ -762,6 +770,8 @@ class TestDeveloper(unittest.TestCase):
                     "changelog": "## [Unreleased]",
                     "unreleased": True,
                 },
+                {"errors": [], "warnings": [], "files": []},
+                {"errors": [], "warnings": [], "skipped": False},
             ]
         )
         self.module.detect_breaking_changes = Mock(
@@ -952,12 +962,12 @@ class TestDeveloper(unittest.TestCase):
         console_mock.return_value.command.return_value = {
             "returncode": 2,
             "stdout": ['{"hello": "world"}'],
-            "stderr": "stderr",
+            "stderr": ["progress…", "Module not found: foobar"],
         }
 
         with self.assertRaises(CommandError) as cm:
             self.module.build_application("dummy")
-        self.assertEqual(str(cm.exception), "Error building application. Check Cleep logs.")
+        self.assertEqual(str(cm.exception), "Module not found: foobar")
 
     @patch("backend.developer.Console")
     def test_build_application_invalid_command_response(self, console_mock):
@@ -965,12 +975,12 @@ class TestDeveloper(unittest.TestCase):
         console_mock.return_value.command.return_value = {
             "returncode": 0,
             "stdout": ['{hello: "world"}'],
-            "stderr": "stderr",
+            "stderr": "invalid json from CLI",
         }
 
         with self.assertRaises(CommandError) as cm:
             self.module.build_application("dummy")
-        self.assertEqual(str(cm.exception), "Error building application. Check Cleep logs.")
+        self.assertEqual(str(cm.exception), "invalid json from CLI")
 
     def test_download_application(self):
         self.init()
@@ -997,6 +1007,8 @@ class TestDeveloper(unittest.TestCase):
     def test_tests_callback(self):
         self.init()
         self.module._Developer__tests_task = Mock()
+        # Avoid immediate interval flush (last_flush=0) so size batching is testable.
+        self.module._Developer__tests_last_flush = time.time()
 
         for i in range(self.module.BUFFER_SIZE):
             self.module._Developer__tests_callback("stdout", "stderr")
@@ -1012,6 +1024,7 @@ class TestDeveloper(unittest.TestCase):
     def test_tests_callback_filters_coverage_ctracer_noise(self):
         self.init()
         self.module._Developer__tests_task = Mock()
+        self.module._Developer__tests_last_flush = time.time()
 
         warn_line = (
             "coverage/core.py:93: CoverageWarning: Couldn't import C tracer: " "No module named 'coverage.tracer' (no-ctracer)"
@@ -1023,6 +1036,16 @@ class TestDeveloper(unittest.TestCase):
 
         self.assertEqual(self.module._Developer__tests_buffer, ["ok line"])
         self.assertEqual(self.session.event_call_count("developer.tests.output"), 0)
+
+    def test_tests_callback_flushes_on_interval(self):
+        self.init()
+        self.module._Developer__tests_task = Mock()
+        self.module._Developer__tests_last_flush = 0.0
+
+        self.module._Developer__tests_callback("line1", None)
+
+        self.assertEqual(self.session.event_call_count("developer.tests.output"), 1)
+        self.assertEqual(self.module._Developer__tests_buffer, [])
 
     @patch("backend.developer.Console")
     def test_on_event_uninstall_tears_down_watch(self, console_mock):
@@ -1076,6 +1099,29 @@ class TestDeveloper(unittest.TestCase):
         self.module.launch_tests("dummy")
 
         endless_console_mock.return_value.start.assert_called()
+        cmd = endless_console_mock.call_args[0][0]
+        self.assertIn("modtests", cmd)
+        # Coverage table printed once by modtestscov (not also via modtests --coverage).
+        self.assertNotIn("--coverage", cmd)
+        self.assertIn("modtestscov", cmd)
+        self.assertIn("--threshold 7", cmd)
+        self.assertNotIn("--functional", cmd)
+        self.assertIn("Phase: unit tests", cmd)
+        self.assertIn("Phase: coverage release gate", cmd)
+        self.assertNotIn("Phase: functional tests", cmd)
+        self.module._Developer__stop_tests_flush_timer()
+
+    @patch("backend.developer.EndlessConsole")
+    def test_launch_tests_with_functional(self, endless_console_mock):
+        self.init()
+
+        self.module.launch_tests("dummy", include_functional=True)
+
+        cmd = endless_console_mock.call_args[0][0]
+        self.assertIn("--functional", cmd)
+        self.assertIn("modtestscov", cmd)
+        self.assertIn("Phase: functional tests", cmd)
+        self.module._Developer__stop_tests_flush_timer()
 
     def test_launch_tests_already_running(self):
         self.init()
@@ -1084,6 +1130,14 @@ class TestDeveloper(unittest.TestCase):
         with self.assertRaises(CommandError) as cm:
             self.module.launch_tests("dummy")
         self.assertEqual(str(cm.exception), "Tests are already running")
+
+    def test_tests_end_callback_coverage_warning(self):
+        self.init()
+        self.module._Developer__tests_task = Mock()
+        self.module._Developer__tests_end_callback(2, False)
+        last = self.session.get_last_event_params("developer.tests.output")
+        self.assertIn("Coverage below release threshold", last["messages"])
+        self.assertIn("70%", last["messages"])
 
     @patch("backend.developer.EndlessConsole")
     def test_get_last_coverage_report(self, endless_console_mock):

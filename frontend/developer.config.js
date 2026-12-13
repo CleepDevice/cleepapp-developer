@@ -19,6 +19,7 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
         self.embeddedInDesktop = cleepService.isEmbeddedInDesktop();
         self.checkData = null;
         self.packageBuilt = false;
+        self.buildError = null;
         self.selectedTab = 'release';
         self.newApplicationName = '';
         self.loading = false;
@@ -125,6 +126,7 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
         self.PICO_WIKI_URL = 'https://github.com/CleepDevice/cleep/wiki/Raspberry-pi-Pico';
         self.picoWikiUrl = '<a href="' + self.PICO_WIKI_URL + '" target="_blank">Cleep wiki — Raspberry Pi Pico</a>';
         self.testsOutput = undefined;
+        self.includeFunctionalTests = false;
         self.docsOutput = undefined;
         self.firmwareOutput = undefined;
         self.isDocsHtml = false;
@@ -229,6 +231,8 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                     self.setConfig(config);
                     self.checkData = null;
                     self.analyzeError = null;
+                    self.buildError = null;
+                    self.packageBuilt = false;
                     // Drop previous app's firmware rows; Refresh reloads for the new one.
                     self.__applyPicoFirmwareStatus(null);
                     if (config.moduleindev) {
@@ -272,6 +276,8 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 + self.__sectionList(data.scripts && data.scripts.errors).length
                 + self.__sectionList(data.changelog && data.changelog.errors).length
                 + self.__sectionList(data.breaking_changes && data.breaking_changes.errors).length
+                + self.__sectionList(data.pragma && data.pragma.errors).length
+                + self.__sectionList(data.filesystem && data.filesystem.errors).length
                 + self.__sectionList(data.firmwares && data.firmwares.errors).length;
         };
 
@@ -282,6 +288,8 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 + self.__sectionList(data.scripts && data.scripts.warnings).length
                 + self.__sectionList(data.changelog && data.changelog.warnings).length
                 + self.__sectionList(data.breaking_changes && data.breaking_changes.warnings).length
+                + self.__sectionList(data.pragma && data.pragma.warnings).length
+                + self.__sectionList(data.filesystem && data.filesystem.warnings).length
                 + self.__sectionList(data.firmwares && data.firmwares.warnings).length;
         };
 
@@ -412,6 +420,7 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             self.analyzeProgress = 0;
             self.analyzeProgressLabel = 'Starting analysis…';
             self.analyzeError = null;
+            self.buildError = null;
             self.checkData = null;
             self.packageBuilt = false;
 
@@ -424,6 +433,8 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                     data.tests = data.tests || { errors: [], warnings: [] };
                     data.changelog = data.changelog || { errors: [], warnings: [] };
                     data.breaking_changes = data.breaking_changes || { errors: [], warnings: [] };
+                    data.pragma = data.pragma || { errors: [], warnings: [] };
+                    data.filesystem = data.filesystem || { errors: [], warnings: [] };
                     data.firmwares = data.firmwares || { errors: [], warnings: [], count: 0 };
 
                     data.backend.errors = self.__displayItems(data.backend.errors);
@@ -438,6 +449,10 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                     data.changelog.warnings = self.__displayItems(data.changelog.warnings);
                     data.breaking_changes.errors = self.__displayItems(data.breaking_changes.errors);
                     data.breaking_changes.warnings = self.__displayItems(data.breaking_changes.warnings);
+                    data.pragma.errors = self.__displayItems(data.pragma.errors);
+                    data.pragma.warnings = self.__displayItems(data.pragma.warnings);
+                    data.filesystem.errors = self.__displayItems(data.filesystem.errors);
+                    data.filesystem.warnings = self.__displayItems(data.filesystem.warnings);
                     data.firmwares.errors = self.__displayItems(data.firmwares.errors);
                     data.firmwares.warnings = self.__displayItems(data.firmwares.warnings);
 
@@ -492,11 +507,15 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
 
             self.loading = true;
             self.packageBuilt = false;
+            self.buildError = null;
             toast.loading('Building application...');
             developerService.buildApplication(self.config.moduleInDev, 30)
                 .then(function() {
                     self.packageBuilt = true;
                     toast.success('Application built successfully');
+                }, function(error) {
+                    self.buildError = error || 'Build failed. Check Cleep logs.';
+                    toast.close();
                 })
                 .finally(function() {
                     self.loading = false;
@@ -1272,8 +1291,13 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 return;
             }
             self.loading = true;
-            toast.loading('Running unit tests...');
-            developerService.launchTests(self.config.moduleInDev)
+            toast.loading(self.includeFunctionalTests
+                ? 'Running unit + functional tests...'
+                : 'Running unit tests...');
+            developerService.launchTests(
+                self.config.moduleInDev,
+                !!self.includeFunctionalTests
+            )
                 .catch(function() {
                     toast.close();
                     self.loading = false;
@@ -1299,7 +1323,9 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
         self._unsubscribers.push($rootScope.$on('developer.tests.finished', function(event, result) {
             toast.close();
             self.loading = false;
-            if (result && result.ok) {
+            if (result && result.warning) {
+                toast.warning(result.message || 'Coverage below 70% — not enough for a release');
+            } else if (result && result.ok) {
                 toast.success('Tests finished');
             } else {
                 toast.error('Tests finished with errors — see output');
