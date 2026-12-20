@@ -64,6 +64,11 @@ md-dialog.developer-create-wizard .developer-create-progress {
     margin: 8px 0 16px;
 }
 
+/* Progress gauge and build result cards share this slot under Build. */
+.developer-build-status {
+    margin: 8px 0 4px;
+}
+
 /* Freeze viewer size in the page; scroll happens inside the component. */
 config-text-viewer,
 config-console {

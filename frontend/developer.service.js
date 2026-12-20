@@ -22,6 +22,21 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
         total: 0,
         percent: 0,
     };
+    self.buildProgress = {
+        step: null,
+        label: '',
+        percent: 0,
+        done: false,
+        success: false,
+        cancelled: false,
+        error: null,
+    };
+    // Survives leave→return of the config page (component is destroyed).
+    self.buildingModule = null;
+    self.lastBuiltModule = null;
+    self.packageReady = false;
+    self.lastCheckModule = null;
+    self.lastCheckData = null;
     self.picoProgress = {
         step: null,
         label: '',
@@ -60,10 +75,74 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
     };
 
     /**
-     * Build application package
+     * Start building application package (async; follow developer.build.progress)
      */
     self.buildApplication = function(moduleName, data) {
-        return rpcService.sendCommand('build_application', 'developer', {'module_name': moduleName}, 60);
+        self.buildingModule = moduleName || null;
+        self.lastBuiltModule = null;
+        self.packageReady = false;
+        self.buildProgress = {
+            step: 'starting',
+            label: 'Starting build…',
+            percent: 5,
+            done: false,
+            success: false,
+            cancelled: false,
+            error: null,
+        };
+        return rpcService.sendCommand('build_application', 'developer', {'module_name': moduleName}, 15);
+    };
+
+    /**
+     * Mark current session package as downloadable (leave→return safe).
+     */
+    self.markPackageReady = function(moduleName, packagePath) {
+        if (!moduleName) {
+            return;
+        }
+        self.lastBuiltModule = moduleName;
+        self.packageReady = true;
+        var entry = cleepService.modules && cleepService.modules.developer;
+        if (entry && entry.config) {
+            entry.config.lastbuild = {
+                module: moduleName,
+                package: packagePath || (entry.config.lastbuild && entry.config.lastbuild.package) || true,
+            };
+        }
+    };
+
+    /**
+     * Clear session package pointer (new build / cancel / other module).
+     */
+    self.clearPackageReady = function() {
+        self.packageReady = false;
+        self.lastBuiltModule = null;
+    };
+
+    /**
+     * Keep last Analyze report for leave→return (unlocks Build without re-click).
+     */
+    self.markCheckData = function(moduleName, checkData) {
+        if (!moduleName || !checkData) {
+            return;
+        }
+        self.lastCheckModule = moduleName;
+        self.lastCheckData = checkData;
+    };
+
+    /**
+     * Drop cached Analyze report (module switch / failed analyze).
+     */
+    self.clearCheckData = function() {
+        self.lastCheckModule = null;
+        self.lastCheckData = null;
+    };
+
+    /**
+     * Cancel the running application build
+     */
+    self.cancelBuild = function() {
+        return rpcService.sendCommand('cancel_build', 'developer', {}, 10);
     };
 
     /**
@@ -597,6 +676,32 @@ function($q, $rootScope, rpcService, cleepService, $window, $timeout, blockUI, t
             total: params.total || 0,
             percent: typeof params.percent === 'number' ? params.percent : 0,
         };
+    });
+
+    /**
+     * Catch application package build progress
+     */
+    $rootScope.$on('developer.build.progress', function(event, uuid, params) {
+        if (!params) {
+            return;
+        }
+        self.buildProgress = {
+            step: params.step || null,
+            label: params.label || '',
+            percent: typeof params.percent === 'number' ? params.percent : 0,
+            done: !!params.done,
+            success: !!params.success,
+            cancelled: !!params.cancelled,
+            error: params.error || null,
+        };
+        if (!params.done) {
+            return;
+        }
+        if (params.success) {
+            self.markPackageReady(params.module || self.buildingModule, params.package);
+        } else if (params.cancelled || params.error || params.success === false) {
+            self.clearPackageReady();
+        }
     });
 
     /**

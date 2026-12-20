@@ -19,7 +19,14 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
         self.embeddedInDesktop = cleepService.isEmbeddedInDesktop();
         self.checkData = null;
         self.packageBuilt = false;
+        self.packageStale = false;
+        self.__configRpcDone = false;
         self.buildError = null;
+        self.buildErrorNote = '';
+        self.building = false;
+        self.buildProgress = 0;
+        self.buildProgressLabel = '';
+        self.buildProgressStep = null;
         self.selectedTab = 'release';
         self.newApplicationName = '';
         self.loading = false;
@@ -155,17 +162,6 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
         self.picoFirmwareItems = [];
         self.picoFirmwareBusy = false;
 
-        self.$onInit = function() {
-            cleepService.getModuleConfig('developer')
-                .then(function(config) {
-                    self.setConfig(config);
-                    self.modules = self.__modulesList(false);
-                    if (self.config.moduleInDev && self.modules.indexOf(self.config.moduleInDev) === -1) {
-                        self.modules = self.__modulesList(true);
-                    }
-                });
-        };
-
         self.$onDestroy = function() {
             (self._unsubscribers || []).forEach(function(off) {
                 if (typeof off === 'function') {
@@ -211,7 +207,104 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 // Restore last known SDK snapshot so Install/Update buttons
                 // are correct before any Refresh round-trip.
                 self.__setPicoSdk(config.picosdk || null);
+                // Unlock Download/Publish from either:
+                // - session flag (leave→return; sticky on developerService)
+                // - persisted lastbuild (Cleep restart / fresh RPC via reloadModuleConfig)
+                var moduleName = config.moduleindev;
+                var fromConfig = !!(
+                    config.lastbuild
+                    && config.lastbuild.package
+                    && moduleName
+                    && config.lastbuild.module === moduleName
+                );
+                // Backend lastbuild is the source of truth (zip exists + sources not newer).
+                // Session flag only covers the short window before the first RPC.
+                var fromSession = !!(
+                    !self.__configRpcDone
+                    && moduleName
+                    && developerService.packageReady
+                    && developerService.lastBuiltModule === moduleName
+                );
+                self.packageBuilt = fromConfig || fromSession;
+                self.packageStale = !!(
+                    moduleName
+                    && config.lastbuild_stale
+                    && !self.packageBuilt
+                );
+                if (fromConfig && !developerService.packageReady) {
+                    developerService.markPackageReady(
+                        moduleName,
+                        config.lastbuild.package
+                    );
+                } else if (self.__configRpcDone && !fromConfig) {
+                    developerService.clearPackageReady();
+                }
+                // Restore Analyze report so Build stays usable after leave→return
+                // or a Desktop/Cleep reload (lastcheck is persisted in developer.conf).
+                if (
+                    moduleName
+                    && config.lastcheck
+                    && config.lastcheck.module === moduleName
+                    && config.lastcheck.data
+                ) {
+                    self.checkData = self.__prepareCheckData(config.lastcheck.data);
+                    developerService.markCheckData(moduleName, self.checkData);
+                    self.analyzeError = null;
+                } else if (
+                    !self.__configRpcDone
+                    && moduleName
+                    && developerService.lastCheckModule === moduleName
+                    && developerService.lastCheckData
+                ) {
+                    self.checkData = developerService.lastCheckData;
+                    self.analyzeError = null;
+                } else {
+                    self.checkData = null;
+                    if (self.__configRpcDone) {
+                        developerService.clearCheckData();
+                    }
+                }
             }
+        };
+
+        self.__loadConfig = function() {
+            if (self.__configLoadStarted) {
+                return;
+            }
+            self.__configLoadStarted = true;
+            // 1) Apply cached config immediately so leave→return can unlock from
+            //    developerService.lastBuiltModule before the RPC returns.
+            var cached = cleepService.modules && cleepService.modules.developer
+                && cleepService.modules.developer.config;
+            if (cached) {
+                self.setConfig(cached);
+            }
+            self.modules = self.__modulesList(false);
+            if (self.config.moduleInDev && self.modules.indexOf(self.config.moduleInDev) === -1) {
+                self.modules = self.__modulesList(true);
+            }
+            // 2) Fresh RPC — boot cache misses lastbuild written after a build.
+            return cleepService.reloadModuleConfig('developer')
+                .then(function(config) {
+                    self.__configRpcDone = true;
+                    self.setConfig(config);
+                    self.modules = self.__modulesList(false);
+                    if (self.config.moduleInDev && self.modules.indexOf(self.config.moduleInDev) === -1) {
+                        self.modules = self.__modulesList(true);
+                    }
+                    return config;
+                });
+        };
+
+        self.__refreshReleaseState = function() {
+            self.__configLoadStarted = false;
+            self.__configRpcDone = false;
+            return self.__loadConfig();
+        };
+
+        self.$onInit = function() {
+            // Runs after the whole controller body, so helpers like __setPicoSdk exist.
+            self.__loadConfig();
         };
 
         self.requireSelectedApp = function() {
@@ -228,11 +321,24 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                     return cleepService.reloadModuleConfig('developer');
                 })
                 .then(function(config) {
+                    self.__configRpcDone = true;
                     self.setConfig(config);
-                    self.checkData = null;
+                    // setConfig restores checkData only when lastcheck matches
+                    if (
+                        !config.moduleindev
+                        || !config.lastcheck
+                        || config.lastcheck.module !== config.moduleindev
+                    ) {
+                        self.checkData = null;
+                        developerService.clearCheckData();
+                    }
                     self.analyzeError = null;
-                    self.buildError = null;
-                    self.packageBuilt = false;
+                    self.__setBuildError(null);
+                    // packageBuilt comes from config.lastbuild via setConfig
+                    self.building = false;
+                    self.buildProgress = 0;
+                    self.buildProgressLabel = '';
+                    self.buildProgressStep = null;
                     // Drop previous app's firmware rows; Refresh reloads for the new one.
                     self.__applyPicoFirmwareStatus(null);
                     if (config.moduleindev) {
@@ -410,6 +516,67 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             return '';
         };
 
+        /**
+         * Normalize a raw check_application payload for the Release UI.
+         * Deep-copied so persisted lastcheck is not mutated in place.
+         */
+        self.__prepareCheckData = function(raw) {
+            const data = angular.copy(raw) || {};
+            data.backend = data.backend || { errors: [], warnings: [], metadata: { urls: {} } };
+            data.frontend = data.frontend || { errors: [], warnings: [] };
+            data.scripts = data.scripts || { errors: [], warnings: [] };
+            data.tests = data.tests || { errors: [], warnings: [] };
+            data.changelog = data.changelog || { errors: [], warnings: [] };
+            data.breaking_changes = data.breaking_changes || { errors: [], warnings: [] };
+            data.pragma = data.pragma || { errors: [], warnings: [] };
+            data.filesystem = data.filesystem || { errors: [], warnings: [] };
+            data.firmwares = data.firmwares || { errors: [], warnings: [], count: 0 };
+
+            data.backend.errors = self.__displayItems(data.backend.errors);
+            data.backend.warnings = self.__displayItems(data.backend.warnings);
+            data.frontend.errors = self.__displayItems(data.frontend.errors);
+            data.frontend.warnings = self.__displayItems(data.frontend.warnings);
+            data.scripts.errors = self.__displayItems(data.scripts.errors);
+            data.scripts.warnings = self.__displayItems(data.scripts.warnings);
+            data.tests.errors = self.__displayItems(data.tests.errors);
+            data.tests.warnings = self.__displayItems(data.tests.warnings);
+            data.changelog.errors = self.__displayItems(data.changelog.errors);
+            data.changelog.warnings = self.__displayItems(data.changelog.warnings);
+            data.breaking_changes.errors = self.__displayItems(data.breaking_changes.errors);
+            data.breaking_changes.warnings = self.__displayItems(data.breaking_changes.warnings);
+            data.pragma.errors = self.__displayItems(data.pragma.errors);
+            data.pragma.warnings = self.__displayItems(data.pragma.warnings);
+            data.filesystem.errors = self.__displayItems(data.filesystem.errors);
+            data.filesystem.warnings = self.__displayItems(data.filesystem.warnings);
+            data.firmwares.errors = self.__displayItems(data.firmwares.errors);
+            data.firmwares.warnings = self.__displayItems(data.firmwares.warnings);
+
+            data.backend.metadata = data.backend.metadata || {};
+            data.backend.metadata.urls = data.backend.metadata.urls || {};
+            if (data.backend.metadata.longdescription) {
+                data.backend.metadata.longdescription = $sce.trustAsHtml(
+                    data.backend.metadata.longdescription
+                );
+            }
+            data.backend.metadata.urls.site = self.__buildHref(data.backend.metadata.urls.site);
+            data.backend.metadata.urls.info = self.__buildHref(data.backend.metadata.urls.info);
+            data.backend.metadata.urls.help = self.__buildHref(data.backend.metadata.urls.help);
+            data.backend.metadata.urls.bugs = self.__buildHref(data.backend.metadata.urls.bugs);
+
+            self.__ensureChangelogVersionErrors(data);
+            data.errorsCount = self.__errorsCount(data);
+            data.warningsCount = self.__warningsCount(data);
+            data.versionOk = !data.changelog.unreleased
+                && !!data.changelog.version
+                && data.changelog.version === data.backend.metadata.version;
+            data.uf2Ready = !(data.firmwares && data.firmwares.uf2_ready === false);
+            data.uf2BlockingText = (data.firmwares && data.firmwares.uf2_blocking
+                && data.firmwares.uf2_blocking.length)
+                ? data.firmwares.uf2_blocking.join(' · ')
+                : '';
+            return data;
+        };
+
         self.analyzeApplication = function() {
             if (!self.requireSelectedApp()) {
                 return;
@@ -420,72 +587,22 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             self.analyzeProgress = 0;
             self.analyzeProgressLabel = 'Starting analysis…';
             self.analyzeError = null;
-            self.buildError = null;
+            self.__setBuildError(null);
             self.checkData = null;
             self.packageBuilt = false;
+            developerService.clearCheckData();
 
             developerService.checkApplication(self.config.moduleInDev)
                 .then(function(resp) {
-                    const data = resp.data || {};
-                    data.backend = data.backend || { errors: [], warnings: [], metadata: { urls: {} } };
-                    data.frontend = data.frontend || { errors: [], warnings: [] };
-                    data.scripts = data.scripts || { errors: [], warnings: [] };
-                    data.tests = data.tests || { errors: [], warnings: [] };
-                    data.changelog = data.changelog || { errors: [], warnings: [] };
-                    data.breaking_changes = data.breaking_changes || { errors: [], warnings: [] };
-                    data.pragma = data.pragma || { errors: [], warnings: [] };
-                    data.filesystem = data.filesystem || { errors: [], warnings: [] };
-                    data.firmwares = data.firmwares || { errors: [], warnings: [], count: 0 };
-
-                    data.backend.errors = self.__displayItems(data.backend.errors);
-                    data.backend.warnings = self.__displayItems(data.backend.warnings);
-                    data.frontend.errors = self.__displayItems(data.frontend.errors);
-                    data.frontend.warnings = self.__displayItems(data.frontend.warnings);
-                    data.scripts.errors = self.__displayItems(data.scripts.errors);
-                    data.scripts.warnings = self.__displayItems(data.scripts.warnings);
-                    data.tests.errors = self.__displayItems(data.tests.errors);
-                    data.tests.warnings = self.__displayItems(data.tests.warnings);
-                    data.changelog.errors = self.__displayItems(data.changelog.errors);
-                    data.changelog.warnings = self.__displayItems(data.changelog.warnings);
-                    data.breaking_changes.errors = self.__displayItems(data.breaking_changes.errors);
-                    data.breaking_changes.warnings = self.__displayItems(data.breaking_changes.warnings);
-                    data.pragma.errors = self.__displayItems(data.pragma.errors);
-                    data.pragma.warnings = self.__displayItems(data.pragma.warnings);
-                    data.filesystem.errors = self.__displayItems(data.filesystem.errors);
-                    data.filesystem.warnings = self.__displayItems(data.filesystem.warnings);
-                    data.firmwares.errors = self.__displayItems(data.firmwares.errors);
-                    data.firmwares.warnings = self.__displayItems(data.firmwares.warnings);
-
-                    data.backend.metadata = data.backend.metadata || {};
-                    data.backend.metadata.urls = data.backend.metadata.urls || {};
-                    if (data.backend.metadata.longdescription) {
-                        data.backend.metadata.longdescription = $sce.trustAsHtml(
-                            data.backend.metadata.longdescription
-                        );
-                    }
-                    data.backend.metadata.urls.site = self.__buildHref(data.backend.metadata.urls.site);
-                    data.backend.metadata.urls.info = self.__buildHref(data.backend.metadata.urls.info);
-                    data.backend.metadata.urls.help = self.__buildHref(data.backend.metadata.urls.help);
-                    data.backend.metadata.urls.bugs = self.__buildHref(data.backend.metadata.urls.bugs);
-
-                    self.__ensureChangelogVersionErrors(data);
-                    data.errorsCount = self.__errorsCount(data);
-                    data.warningsCount = self.__warningsCount(data);
-                    data.versionOk = !data.changelog.unreleased
-                        && !!data.changelog.version
-                        && data.changelog.version === data.backend.metadata.version;
-                    data.uf2Ready = !(data.firmwares && data.firmwares.uf2_ready === false);
-                    data.uf2BlockingText = (data.firmwares && data.firmwares.uf2_blocking
-                        && data.firmwares.uf2_blocking.length)
-                        ? data.firmwares.uf2_blocking.join(' · ')
-                        : '';
-
+                    const data = self.__prepareCheckData(resp.data || {});
                     self.checkData = data;
+                    developerService.markCheckData(self.config.moduleInDev, data);
                     self.analyzeProgress = 100;
                     self.analyzeProgressLabel = 'Analysis complete';
                     self.selectedTab = 'release';
                 }, function(error) {
                     self.analyzeError = error;
+                    developerService.clearCheckData();
                 })
                 .finally(function() {
                     self.analyzing = false;
@@ -500,25 +617,49 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
             return '<a href="' + url + '" target="_blank">' + url + '</a>';
         };
 
+        self.__setBuildError = function(message) {
+            self.buildError = message || null;
+            if (!message) {
+                self.buildErrorNote = '';
+                return;
+            }
+            // Escape before embedding in cl-note HTML attribute / ng-bind-html
+            const escaped = String(message)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+            self.buildErrorNote = '<b>Build failed:</b><br>' + escaped;
+        };
+
         self.buildApplication = function() {
-            if (!self.checkData || !self.requireSelectedApp()) {
+            if (!self.checkData || !self.requireSelectedApp() || self.building) {
                 return;
             }
 
-            self.loading = true;
             self.packageBuilt = false;
-            self.buildError = null;
-            toast.loading('Building application...');
-            developerService.buildApplication(self.config.moduleInDev, 30)
-                .then(function() {
-                    self.packageBuilt = true;
-                    toast.success('Application built successfully');
-                }, function(error) {
-                    self.buildError = error || 'Build failed. Check Cleep logs.';
-                    toast.close();
-                })
-                .finally(function() {
-                    self.loading = false;
+            self.__setBuildError(null);
+            self.building = true;
+            // Keep >0 and <100 so config-progress cancel stays enabled
+            self.buildProgress = 5;
+            self.buildProgressLabel = 'Starting build…';
+            self.buildProgressStep = 'starting';
+            developerService.buildApplication(self.config.moduleInDev)
+                .then(angular.noop, function(error) {
+                    self.building = false;
+                    self.buildProgress = 0;
+                    self.buildProgressStep = 'failed';
+                    self.__setBuildError(error || 'Build failed. Check Cleep logs.');
+                });
+        };
+
+        self.cancelBuild = function() {
+            if (!self.building) {
+                return;
+            }
+            developerService.cancelBuild()
+                .then(angular.noop, function(error) {
+                    toast.error(error || 'Unable to cancel build');
                 });
         };
 
@@ -1496,6 +1637,70 @@ function($rootScope, toast, cleepService, developerService, systemService, $sce,
                 self.analyzeProgressLabel = progress.label || self.analyzeProgressLabel;
             },
             true
+        ));
+
+        self._unsubscribers.push($rootScope.$watch(
+            function() { return self.developerService.buildProgress; },
+            function(progress) {
+                if (!progress) {
+                    return;
+                }
+                self.buildProgress = progress.percent || 0;
+                self.buildProgressLabel = progress.label || self.buildProgressLabel;
+                self.buildProgressStep = progress.step || self.buildProgressStep;
+                if (!progress.done) {
+                    if (progress.step) {
+                        self.building = true;
+                    }
+                    // Keep cancel enabled (config-progress disables at 0 and 100)
+                    if (self.buildProgress <= 0) {
+                        self.buildProgress = 5;
+                    } else if (self.buildProgress >= 100) {
+                        self.buildProgress = 99;
+                    }
+                    return;
+                }
+                var wasBuilding = self.building;
+                self.building = false;
+                if (progress.success) {
+                    var readyModule = self.config.moduleInDev
+                        || developerService.buildingModule
+                        || developerService.lastBuiltModule;
+                    developerService.markPackageReady(readyModule, progress.package);
+                    self.packageBuilt = true;
+                    self.__setBuildError(null);
+                    // Success is shown as a green card in the build status slot (no toast).
+                    if (wasBuilding) {
+                        cleepService.reloadModuleConfig('developer').then(function(config) {
+                            self.__configRpcDone = true;
+                            self.setConfig(config);
+                        });
+                    }
+                } else if (progress.cancelled) {
+                    developerService.clearPackageReady();
+                    self.packageBuilt = false;
+                    self.__setBuildError(null);
+                    if (wasBuilding) {
+                        toast.info(progress.label || 'Build cancelled');
+                    }
+                } else if (wasBuilding) {
+                    developerService.clearPackageReady();
+                    self.packageBuilt = false;
+                    self.__setBuildError(
+                        progress.error || progress.label || 'Build failed. Check Cleep logs.'
+                    );
+                }
+            },
+            true
+        ));
+
+        self._unsubscribers.push($rootScope.$watch(
+            function() { return self.developerService.syncInProgress; },
+            function(now, prev) {
+                if (prev && !now) {
+                    self.__refreshReleaseState();
+                }
+            }
         ));
 
         self._unsubscribers.push($rootScope.$watchCollection(

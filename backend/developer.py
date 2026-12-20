@@ -60,6 +60,12 @@ class Developer(CleepModule):
         "picosdk": None,
         # Mirror of PICO_SDK_VERSION for the UI (kept in sync on configure).
         "picosdkversion": "2.1.1",
+        # Last successful modbuild.
+        # {module, package, sha256, quality, confidence, sources_mtime}
+        "lastbuild": None,
+        # Last Analyze report for the module in development.
+        # {module, data, sources_mtime}
+        "lastcheck": None,
     }
 
     # Batch console lines before RPC fan-out (queue max is 100 per client).
@@ -71,6 +77,24 @@ class Developer(CleepModule):
     TESTS_FLUSH_INTERVAL_S = 0.5
     # cleep-cli pico sdk install/update step markers (stdout)
     PICO_STEP_RE = re.compile(r"^CLEEP_PICO_STEP:(\d+)/(\d+):([^:]+):(.*)$")
+    # cleep-cli modbuild step markers (stdout) — require cleepcli>=1.50.22
+    BUILD_STEP_RE = re.compile(r"^CLEEP_BUILD_STEP:(\d+)/(\d+):([^:]+):(.*)$")
+    # Ignore generated/cache dirs when comparing source mtimes to a built zip.
+    _SOURCE_MTIME_SKIP_DIRS = frozenset(
+        {
+            ".git",
+            "__pycache__",
+            ".build",
+            ".dist",
+            "node_modules",
+            ".pytest_cache",
+            ".tox",
+            ".mypy_cache",
+            "htmlcov",
+        }
+    )
+    _SOURCE_MTIME_SKEW_S = 1.0
+
     # Drop git/apt percent redraws that survived quiet CLI flags (and other tools).
     CONSOLE_NOISE_RE = re.compile(
         r"(?:"
@@ -166,6 +190,11 @@ class Developer(CleepModule):
         self.__developer_uuid = None
         self.cleep_path = os.path.dirname(inspect.getfile(CleepModule))
         self.__last_application_build = None
+        self.__build_module_name = None
+        self.__build_task = None
+        self.__build_stdout = []
+        self.__build_stderr = []
+        self.__build_percent = 0
         self.__tests_task = None
         self.__tests_buffer = []
         self.__tests_last_flush = 0.0
@@ -192,6 +221,7 @@ class Developer(CleepModule):
         self.sync_done_event = self._get_event("developer.sync.done")
         self.sync_failed_event = self._get_event("developer.sync.failed")
         self.check_progress_event = self._get_event("developer.check.progress")
+        self.build_progress_event = self._get_event("developer.build.progress")
         self.pico_progress_event = self._get_event("developer.pico.progress")
         # Same bus event as Update after install — CleepDesktop listens for it.
         self.module_firmware_event = self._get_event("update.module.firmware")
@@ -252,6 +282,7 @@ class Developer(CleepModule):
         self.__uninstall_legacy_remotedev()
         self.__ensure_core_repo()
         self.__ensure_watch_service()
+        self.__restore_last_application_build()
 
     def on_event(self, event):
         """
@@ -306,6 +337,8 @@ class Developer(CleepModule):
             self.__tests_task.stop()
         if self.__docs_task:
             self.__docs_task.stop()
+        if self.__build_task:
+            self.__build_task.stop()
 
     def __watchsvc(self, action, timeout=60.0, extra_args=""):
         """
@@ -355,9 +388,24 @@ class Developer(CleepModule):
             )
             return
         status = self.__watchsvc("status", timeout=10.0)
+        # Prefer stdout (cleepcli>=1.50.23). Older CLI logged status via logging.info → stderr.
         active = "".join(status.get("stdout") or []).strip()
         if active != "active":
-            self.logger.error(
+            for line in status.get("stderr") or []:
+                text = str(line).strip()
+                if text in (
+                    "active",
+                    "inactive",
+                    "failed",
+                    "activating",
+                    "deactivating",
+                    "not-installed",
+                    "unknown",
+                ):
+                    active = text
+                    break
+        if active != "active":
+            self.logger.warning(
                 "cleep-watch is not active after enable (status=%s)",
                 active or status,
             )
@@ -525,6 +573,213 @@ class Developer(CleepModule):
         self.cleep_filesystem.disable_write(root=True, boot=True)
         self.__rw_enabled_for_dev = False
 
+    def __module_sources_newest_mtime(self, module_name):
+        """
+        Newest mtime under ``MODULES_SRC/<module>`` (freshness check).
+
+        Desktop ``rsync -a`` preserves source mtimes, so an unchanged tree keeps
+        the snapshot taken at Analyze/Build. Cache/build dirs are skipped.
+
+        Returns:
+            float|None: newest mtime, or None if the tree is missing/empty
+        """
+        root = os.path.join(self.MODULES_SRC, module_name)
+        if not os.path.isdir(root):
+            return None
+        newest = 0.0
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [name for name in dirnames if name not in self._SOURCE_MTIME_SKIP_DIRS]
+            for filename in filenames:
+                if filename.endswith(".pyc") or filename == ".coverage":
+                    continue
+                path = os.path.join(dirpath, filename)
+                try:
+                    newest = max(newest, os.path.getmtime(path))
+                except OSError:
+                    continue
+        return newest or None
+
+    def __sources_unchanged_since(self, module_name, stored_mtime, fallback_mtime=None):
+        """
+        True when module sources are not newer than the stored snapshot.
+
+        Args:
+            module_name (str): module under ``MODULES_SRC``
+            stored_mtime (float|None): mtime saved at Analyze/Build
+            fallback_mtime (float|None): zip mtime when snapshot is missing
+        """
+        newest = self.__module_sources_newest_mtime(module_name)
+        if newest is None:
+            return True
+        reference = stored_mtime if stored_mtime is not None else fallback_mtime
+        if reference is None:
+            return True
+        try:
+            reference = float(reference)
+        except (TypeError, ValueError):
+            return False
+        return newest <= (reference + self._SOURCE_MTIME_SKEW_S)
+
+    def __is_last_build_reusable(self, lastbuild, module_name=None):
+        """
+        True when ``lastbuild`` points at an existing zip for the module
+        and sources have not been modified since that build.
+
+        Args:
+            lastbuild (dict|None): persisted build record
+            module_name (str|None): require this module when set
+        """
+        if not isinstance(lastbuild, dict):
+            return False
+        module = lastbuild.get("module")
+        package = lastbuild.get("package")
+        if not module or not package:
+            return False
+        if module_name and module != module_name:
+            return False
+        if not os.path.isfile(package):
+            return False
+        zip_mtime = None
+        try:
+            zip_mtime = os.path.getmtime(package)
+        except OSError:
+            return False
+        return self.__sources_unchanged_since(
+            module,
+            lastbuild.get("sources_mtime"),
+            zip_mtime,
+        )
+
+    def __restore_last_application_build(self):
+        """
+        Reload ``__last_application_build`` from config when the zip still exists.
+
+        Returns:
+            bool: True when a package was restored
+        """
+        last = self._get_config_field("lastbuild")
+        if self.__is_last_build_reusable(last, self.__module_in_dev):
+            self.__last_application_build = {
+                "package": last["package"],
+                "sha256": last.get("sha256"),
+                "quality": last.get("quality"),
+                "confidence": last.get("confidence"),
+            }
+            self.logger.info(
+                'Restored last package for "%s": %s',
+                self.__module_in_dev,
+                last["package"],
+            )
+            return True
+
+        self.__last_application_build = None
+        if not isinstance(last, dict):
+            return False
+
+        reason = "invalid lastbuild"
+        if not self.__module_in_dev:
+            reason = "no module in development"
+        elif last.get("module") != self.__module_in_dev:
+            reason = 'lastbuild module "%s" != moduleindev "%s"' % (
+                last.get("module"),
+                self.__module_in_dev,
+            )
+        elif not last.get("package"):
+            reason = "missing package path"
+        elif not os.path.isfile(last.get("package")):
+            reason = 'package missing on disk: %s' % last.get("package")
+        else:
+            reason = "sources newer than last build"
+
+        self.logger.warning("Unable to restore lastbuild (%s)", reason)
+        if last.get("module") == self.__module_in_dev and (
+            not last.get("package") or not os.path.isfile(last.get("package"))
+        ):
+            # Drop pointer only when the zip is gone; keep it when sources changed
+            # so the UI can explain why a rebuild is required.
+            self._set_config_field("lastbuild", None)
+        return False
+
+    def __last_build_is_stale(self, lastbuild, module_name=None):
+        """
+        True when a previous zip still exists but sources changed since the build.
+        """
+        if not isinstance(lastbuild, dict):
+            return False
+        module = lastbuild.get("module")
+        package = lastbuild.get("package")
+        if not module or not package:
+            return False
+        if module_name and module != module_name:
+            return False
+        if not os.path.isfile(package):
+            return False
+        return not self.__is_last_build_reusable(lastbuild, module_name)
+
+    def get_module_config(self):
+        """
+        Return module config; only advertise ``lastbuild`` when a package is usable.
+
+        Prefer in-memory build, then restore from conf+zip. Shape ``lastbuild``
+        from memory so the UI always gets a consistent module/package pair.
+        """
+        # Lazy restore in case config is read before ``_on_start`` finished.
+        if not self.__last_application_build:
+            self.__restore_last_application_build()
+        config = CleepModule.get_module_config(self)
+        lastcheck = config.get("lastcheck")
+        if not (
+            isinstance(lastcheck, dict)
+            and lastcheck.get("module")
+            and lastcheck.get("module") == self.__module_in_dev
+            and isinstance(lastcheck.get("data"), dict)
+            and self.__sources_unchanged_since(
+                self.__module_in_dev,
+                lastcheck.get("sources_mtime"),
+            )
+        ):
+            config["lastcheck"] = None
+        if not self.__last_application_build:
+            raw_lastbuild = config.get("lastbuild")
+            config["lastbuild"] = None
+            config["lastbuild_stale"] = self.__last_build_is_stale(
+                raw_lastbuild,
+                self.__module_in_dev,
+            )
+            return config
+        last = config.get("lastbuild") if isinstance(config.get("lastbuild"), dict) else {}
+        config["lastbuild"] = {
+            "module": last.get("module") or self.__module_in_dev,
+            "package": self.__last_application_build.get("package"),
+            "sha256": self.__last_application_build.get("sha256"),
+            "quality": self.__last_application_build.get("quality"),
+            "confidence": self.__last_application_build.get("confidence"),
+        }
+        config["lastbuild_stale"] = False
+        return config
+
+    def __save_last_application_build(self, payload):
+        """Persist successful modbuild result for post-restart Download/Publish."""
+        module = self.__build_module_name or self.__module_in_dev
+        package = (payload or {}).get("package")
+        if not module or not package:
+            return
+        record = {
+            "module": module,
+            "package": package,
+            "sha256": payload.get("sha256"),
+            "quality": payload.get("quality"),
+            "confidence": payload.get("confidence"),
+            "sources_mtime": self.__module_sources_newest_mtime(module),
+        }
+        self.__last_application_build = {
+            "package": record["package"],
+            "sha256": record["sha256"],
+            "quality": record["quality"],
+            "confidence": record["confidence"],
+        }
+        self._set_config_field("lastbuild", record)
+
     def select_application_for_development(self, module_name):
         """
         Select application for development. It save in config the module, and enable debug.
@@ -533,8 +788,6 @@ class Developer(CleepModule):
         Args:
             module_name (string): module to enable development on, None to disable development mode
         """
-        self.__last_application_build = None
-
         # disable debug on old module
         old_module = self._get_config_field("moduleindev")
         if old_module:
@@ -552,6 +805,9 @@ class Developer(CleepModule):
         else:
             self.logger.info("No application in development, enable RO feature")
             self.__disable_dev_write()
+
+        # Reuse last zip for this module after Cleep restart when archive still exists.
+        self.__restore_last_application_build()
 
     def __set_module_debug(self, module_name, debug):
         """
@@ -1061,36 +1317,31 @@ class Developer(CleepModule):
         self.__emit_check_progress(steps[0][0], steps[0][1], 0, total)
         backend_result = self.__cli_check(
             self.CLI_CHECK_BACKEND_CMD % (self.CLI, module_name),
-            "Backend source code check failed — run: cleep-cli modcheckbackend --module "
-            f'"{module_name}"',
+            "Backend source code check failed — run: cleep-cli modcheckbackend --module " f'"{module_name}"',
         )
 
         self.__emit_check_progress(steps[1][0], steps[1][1], 1, total)
         frontend_result = self.__cli_check(
             self.CLI_CHECK_FRONTEND_CMD % (self.CLI, module_name),
-            "Frontend source code check failed — run: cleep-cli modcheckfrontend --module "
-            f'"{module_name}"',
+            "Frontend source code check failed — run: cleep-cli modcheckfrontend --module " f'"{module_name}"',
         )
 
         self.__emit_check_progress(steps[2][0], steps[2][1], 2, total)
         scripts_result = self.__cli_check(
             self.CLI_CHECK_SCRIPTS_CMD % (self.CLI, module_name),
-            "Scripts check failed — run: cleep-cli modcheckscripts --module "
-            f'"{module_name}"',
+            "Scripts check failed — run: cleep-cli modcheckscripts --module " f'"{module_name}"',
         )
 
         self.__emit_check_progress(steps[3][0], steps[3][1], 3, total)
         tests_result = self.__cli_check(
             self.CLI_CHECK_TESTS_CMD % (self.CLI, module_name),
-            "Tests layout check failed — run: cleep-cli modchecktests --module "
-            f'"{module_name}"',
+            "Tests layout check failed — run: cleep-cli modchecktests --module " f'"{module_name}"',
         )
 
         self.__emit_check_progress(steps[4][0], steps[4][1], 4, total)
         changelog_result = self.__cli_check(
             self.CLI_CHECK_CHANGELOG_CMD % (self.CLI, module_name),
-            "Changelog check failed — run: cleep-cli modcheckchangelog --module "
-            f'"{module_name}"',
+            "Changelog check failed — run: cleep-cli modcheckchangelog --module " f'"{module_name}"',
         )
 
         self.__emit_check_progress(steps[5][0], steps[5][1], 5, total)
@@ -1117,7 +1368,7 @@ class Developer(CleepModule):
         self.__enrich_changelog_gate(changelog_result, backend_result)
         self.__emit_check_progress("done", "Analysis complete", total, total)
 
-        return {
+        result = {
             "backend": backend_result,
             "frontend": frontend_result,
             "scripts": scripts_result,
@@ -1138,36 +1389,231 @@ class Developer(CleepModule):
             },
             "firmwares": firmwares_result,
         }
+        self._set_config_field(
+            "lastcheck",
+            {
+                "module": module_name,
+                "data": result,
+                "sources_mtime": self.__module_sources_newest_mtime(module_name),
+            },
+        )
+        return result
+
+    def __emit_build_progress(
+        self,
+        step,
+        label,
+        percent,
+        done=False,
+        success=False,
+        cancelled=False,
+        error=None,
+        module=None,
+        package=None,
+    ):
+        """
+        Notify UI of application package build progress (developer.build.progress).
+        """
+        if percent < 0:
+            percent = 0
+        if percent > 100:
+            percent = 100
+        self.__build_percent = percent
+        self.build_progress_event.send(
+            params={
+                "step": step,
+                "label": label,
+                "percent": percent,
+                "done": done,
+                "success": success,
+                "cancelled": cancelled,
+                "error": error,
+                "module": module,
+                "package": package,
+            },
+            to="rpc",
+            render=False,
+        )
+
+    def __build_callback(self, stdout, stderr):
+        """
+        Capture modbuild stdout/stderr and refresh progress from CLEEP_BUILD_STEP.
+
+        EndlessConsole delivers one string line per stream (or None), not a list.
+        Step markers and ``=== [i/n] … ===`` headers stay out of the JSON buckets.
+        """
+        saw_step = False
+        fallback_label = None
+        for stream, bucket in ((stdout, self.__build_stdout), (stderr, self.__build_stderr)):
+            if not stream:
+                continue
+            text = stream if isinstance(stream, str) else str(stream)
+            lines = text.splitlines() or [text]
+            for line in lines:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                match = self.BUILD_STEP_RE.match(stripped)
+                if match:
+                    index = int(match.group(1))
+                    total = int(match.group(2))
+                    step_id = match.group(3)
+                    label = match.group(4).strip()
+                    if step_id == "done" or total <= 0:
+                        percent = 95 if step_id == "done" else 0
+                    else:
+                        # Index is 1-based "current step"; show progress into that step.
+                        percent = int(round(100.0 * max(index - 1, 0) / total))
+                        percent = min(95, max(5, percent))
+                    self.__emit_build_progress(step_id, label, percent)
+                    saw_step = True
+                    continue
+                if stripped.startswith("=== [") and stripped.endswith(" ==="):
+                    continue
+                bucket.append(stripped)
+                fallback_label = stripped
+        if not saw_step and fallback_label:
+            # Older cleep-cli without BUILD_STEP markers: heuristic bump.
+            percent = min(90, max(15, self.__build_percent + 5))
+            label = fallback_label
+            if len(label) > 120:
+                label = label[:117] + "…"
+            self.__emit_build_progress("running", label, percent)
+
+    def __build_end_callback(self, return_code, killed):
+        """
+        Handle modbuild termination (success, failure, or cancel).
+        """
+        self.logger.info(
+            'Build command terminated with return code "%s" (killed=%s)',
+            return_code,
+            killed,
+        )
+        self.__build_task = None
+
+        if killed:
+            self.__emit_build_progress(
+                "cancelled",
+                "Build cancelled",
+                0,
+                done=True,
+                cancelled=True,
+            )
+            return
+
+        if return_code != 0:
+            fake_res = {
+                "returncode": return_code,
+                "stdout": list(self.__build_stdout),
+                "stderr": list(self.__build_stderr),
+            }
+            self.logger.error(
+                "Build failed (code=%s). stdout=%s stderr=%s",
+                return_code,
+                self.__build_stdout,
+                self.__build_stderr,
+            )
+            message = self.__cli_failure_message(
+                fake_res,
+                "Error building application. Check Cleep logs.",
+            )
+            self.__emit_build_progress(
+                "failed",
+                message,
+                0,
+                done=True,
+                error=message,
+            )
+            return
+
+        try:
+            # modbuild prints a single JSON object on stdout
+            payload = None
+            for line in reversed(self.__build_stdout):
+                try:
+                    payload = json.loads(line)
+                    break
+                except Exception:
+                    continue
+            if payload is None:
+                raise ValueError("No JSON package info in build stdout")
+            self.__save_last_application_build(payload)
+        except Exception:
+            self.logger.exception("Error parsing app build stdout")
+            message = self.__cli_failure_message(
+                {
+                    "returncode": return_code,
+                    "stdout": list(self.__build_stdout),
+                    "stderr": list(self.__build_stderr) or ["Invalid build JSON"],
+                },
+                "Error building application. Check Cleep logs.",
+            )
+            self.__emit_build_progress(
+                "failed",
+                message,
+                0,
+                done=True,
+                error=message,
+            )
+            return
+
+        self.__emit_build_progress(
+            "done",
+            "Application built successfully",
+            100,
+            done=True,
+            success=True,
+            module=(self.__build_module_name or self.__module_in_dev),
+            package=(payload or {}).get("package"),
+        )
 
     def build_application(self, module_name):
         """
-        Build application archive (zip format)
-        Archive is not protected by password
+        Start building the application archive (zip) asynchronously.
+
+        Progress and completion are published on ``developer.build.progress``.
+        Use :meth:`cancel_build` to stop a running build.
 
         Args:
             module_name (string): module name
 
+        Returns:
+            dict: ``{started (bool)}``
+
         Raises:
-            Exception: if build failed
+            CommandError: if a build is already running
         """
+        if self.__build_task:
+            raise CommandError("A build is already running")
+
         cmd = self.CLI_BUILD_APP_CMD % (self.CLI, module_name)
         self.logger.debug("Build app cmd: %s", cmd)
 
-        console = Console()
-        res = console.command(cmd, 60.0)
-        self.logger.info("Build app result: %s | %s", res["stdout"], res["stderr"])
-        if res["returncode"] != 0:
-            raise CommandError(
-                self.__cli_failure_message(res, "Error building application. Check Cleep logs.")
-            )
+        # modbuild purges previous zips for this module — drop the restored pointer.
+        self.__build_module_name = module_name
+        self.__last_application_build = None
+        self._set_config_field("lastbuild", None)
 
-        try:
-            self.__last_application_build = json.loads(res["stdout"][0])
-        except Exception as error:
-            self.logger.exception('Error parsing app build command "%s" output', cmd)
-            raise CommandError(
-                self.__cli_failure_message(res, "Error building application. Check Cleep logs.")
-            ) from error
+        self.__build_stdout = []
+        self.__build_stderr = []
+        self.__build_percent = 0
+        self.__emit_build_progress("starting", "Starting build…", 5)
+        self.__build_task = EndlessConsole(cmd, self.__build_callback, self.__build_end_callback)
+        self.__build_task.start()
+        return {"started": True}
+
+    def cancel_build(self):
+        """
+        Cancel the running application build if any.
+
+        Returns:
+            dict: ``{cancelled (bool)}``
+        """
+        if not self.__build_task:
+            raise CommandError("No build in progress")
+        self.__emit_build_progress("cancelling", "Cancelling build…", self.__build_percent or 5)
+        self.__build_task.kill()
+        return {"cancelled": True}
 
     def download_application(self):
         """
@@ -1183,6 +1629,8 @@ class Developer(CleepModule):
 
         """
         self.logger.debug("Download application archive")
+        if not self.__last_application_build:
+            self.__restore_last_application_build()
         if not self.__last_application_build:
             raise CommandError("Please build application first")
 
@@ -1283,12 +1731,16 @@ class Developer(CleepModule):
             stdout (list): stdout message
             stderr (list): stderr message
         """
-        message = (stdout if stdout is not None else "") + (stderr if stderr is not None else "")
-        if self.__is_coverage_ctracer_noise(message):
-            self.logger.debug("Drop coverage C-tracer noise: %s", message)
-            return
-        self.logger.debug('Receive tests cmd message: "%s"', message)
-        self.__tests_buffer.append(message)
+        # EndlessConsole may deliver one stdout and one stderr line in the same
+        # tick — never concatenate (that glued phase banners into coverage rows).
+        for message in (stdout, stderr):
+            if not message:
+                continue
+            if self.__is_coverage_ctracer_noise(message):
+                self.logger.debug("Drop coverage C-tracer noise: %s", message)
+                continue
+            self.logger.debug('Receive tests cmd message: "%s"', message)
+            self.__tests_buffer.append(message)
         self.__maybe_flush_tests_buffer()
 
     def __tests_end_callback(self, return_code, killed):
@@ -1350,7 +1802,7 @@ class Developer(CleepModule):
         # Preserve exit 2 from coverage gate; continue to functional when requested.
         # shell: unit fail → exit its code; cov 1 → hard fail; cov 2 remembered; functional fail → exit its code.
         parts = [
-            'echo "===== Phase: unit tests (installs tests/requirements.txt if present) ====="',
+            'echo "===== Phase: unit tests (Cleep test helpers + optional tests/requirements.txt) ====="',
             f"{unit_cmd} || exit $?",
             'echo "===== Phase: coverage release gate (>=70%) ====="',
             f"{cov_cmd}; cov_rc=$?",
@@ -1365,7 +1817,9 @@ class Developer(CleepModule):
                 ]
             )
         parts.append('exit "${cov_rc:-0}"')
-        cmd = " ; ".join(parts)
+        # Merge stderr into stdout so phase echoes (stdout) and cleep-cli logs
+        # (coverage table on stderr) stay in chronological order for EndlessConsole.
+        cmd = "( " + " ; ".join(parts) + " ) 2>&1"
         self.logger.debug("Test cmd: %s", cmd)
         self.__tests_buffer = []
         self.__tests_task = EndlessConsole(cmd, self.__tests_callback, self.__tests_end_callback)

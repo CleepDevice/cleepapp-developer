@@ -14,6 +14,7 @@ from cleep.libs.tests import session
 from cleep.libs.tests.common import get_log_level
 
 from backend.developer import Developer
+from backend.developerbuildprogressevent import DeveloperBuildProgressEvent
 from backend.developercheckprogressevent import DeveloperCheckProgressEvent
 from backend.developerdocsoutputevent import DeveloperDocsOutputEvent
 from backend.developerfirmwareoutputevent import DeveloperFirmwareOutputEvent
@@ -83,6 +84,7 @@ class TestDeveloper(unittest.TestCase):
         self.module._Developer__ensure_core_repo = Mock()
         self.module._Developer__uninstall_legacy_remotedev = Mock()
         self.module._Developer__enable_dev_frontend_nocache = Mock()
+        self.module._Developer__restore_last_application_build = Mock()
         self.module.cleep_filesystem.enable_write.reset_mock()
 
         self.module._configure()
@@ -94,6 +96,7 @@ class TestDeveloper(unittest.TestCase):
         self.module._Developer__uninstall_legacy_remotedev.assert_called()
         self.module._Developer__ensure_core_repo.assert_called()
         self.module._Developer__ensure_watch_service.assert_called()
+        self.module._Developer__restore_last_application_build.assert_called()
 
     def test_configure_add_device(self):
         self.init(False)
@@ -678,6 +681,9 @@ class TestDeveloper(unittest.TestCase):
         last = self.session.get_last_event_params("developer.check.progress")
         self.assertEqual(last["step"], "done")
         self.assertEqual(last["percent"], 100)
+        saved = self.module._get_config_field("lastcheck")
+        self.assertEqual(saved["module"], "dummy")
+        self.assertEqual(saved["data"]["backend"]["metadata"]["version"], "1.0.0")
 
     def test_check_application_changelog_unreleased_becomes_error(self):
         self.init()
@@ -942,45 +948,326 @@ class TestDeveloper(unittest.TestCase):
         self.assertTrue(any("firmware_manifest" in err for err in result["errors"]))
         self.assertFalse(result["uf2_ready"])
 
-    @patch("backend.developer.Console")
-    def test_build_application(self, console_mock):
+    @patch("backend.developer.EndlessConsole")
+    def test_build_application(self, endless_mock):
         self.init()
-        console_mock.return_value.command.return_value = {
-            "returncode": 0,
-            "stdout": ['{"hello": "world"}'],
-            "stderr": "stderr",
-        }
+        task = Mock()
+        endless_mock.return_value = task
+        self.module._set_config_field = Mock()
 
-        try:
-            self.module.build_application("dummy")
-        except:
-            self.fail("It should not fails")
+        result = self.module.build_application("dummy")
+        self.assertTrue(result["started"])
+        task.start.assert_called_once()
+        self.assertIsNotNone(self.module._Developer__build_task)
+        self.module._set_config_field.assert_any_call("lastbuild", None)
 
-    @patch("backend.developer.Console")
-    def test_build_application_failed(self, console_mock):
+        # Simulate successful CLI end with JSON on stdout
+        self.module._Developer__build_stdout = [
+            '{"package": "/tmp/x.zip", "sha256": "abc", "quality": 9.0, "confidence": 0.0}'
+        ]
+        self.module._Developer__module_sources_newest_mtime = Mock(return_value=123.0)
+        self.module._Developer__build_end_callback(0, False)
+        self.assertEqual(self.module._Developer__last_application_build["package"], "/tmp/x.zip")
+        self.assertIsNone(self.module._Developer__build_task)
+        self.module._set_config_field.assert_any_call(
+            "lastbuild",
+            {
+                "module": "dummy",
+                "package": "/tmp/x.zip",
+                "sha256": "abc",
+                "quality": 9.0,
+                "confidence": 0.0,
+                "sources_mtime": 123.0,
+            },
+        )
+
+    def test_restore_last_application_build_when_zip_exists(self):
         self.init()
-        console_mock.return_value.command.return_value = {
-            "returncode": 2,
-            "stdout": ['{"hello": "world"}'],
-            "stderr": ["progress…", "Module not found: foobar"],
+        self.module._Developer__module_in_dev = "dummy"
+        last = {
+            "module": "dummy",
+            "package": "/tmp/cleepapp_dummy_v1.0.0.zip",
+            "sha256": "deadbeef",
+            "quality": 8.5,
+            "confidence": 0.0,
         }
+        self.module._get_config_field = Mock(side_effect=self.mock_get_config_field({"lastbuild": last}))
+        with (
+            patch("backend.developer.os.path.isfile", return_value=True),
+            patch("backend.developer.os.path.getmtime", return_value=200.0),
+            patch.object(self.module, "_Developer__module_sources_newest_mtime", return_value=100.0),
+        ):
+            self.assertTrue(self.module._Developer__restore_last_application_build())
+        self.assertEqual(
+            self.module._Developer__last_application_build["package"],
+            "/tmp/cleepapp_dummy_v1.0.0.zip",
+        )
 
-        with self.assertRaises(CommandError) as cm:
-            self.module.build_application("dummy")
-        self.assertEqual(str(cm.exception), "Module not found: foobar")
-
-    @patch("backend.developer.Console")
-    def test_build_application_invalid_command_response(self, console_mock):
+    def test_restore_last_application_build_rejects_newer_sources(self):
         self.init()
-        console_mock.return_value.command.return_value = {
-            "returncode": 0,
-            "stdout": ['{hello: "world"}'],
-            "stderr": "invalid json from CLI",
+        self.module._Developer__module_in_dev = "dummy"
+        last = {
+            "module": "dummy",
+            "package": "/tmp/cleepapp_dummy_v1.0.0.zip",
+            "sha256": "deadbeef",
+            "sources_mtime": 100.0,
         }
+        self.module._get_config_field = Mock(side_effect=self.mock_get_config_field({"lastbuild": last}))
+        self.module._set_config_field = Mock()
+        with (
+            patch("backend.developer.os.path.isfile", return_value=True),
+            patch("backend.developer.os.path.getmtime", return_value=90.0),
+            patch.object(self.module, "_Developer__module_sources_newest_mtime", return_value=150.0),
+        ):
+            self.assertFalse(self.module._Developer__restore_last_application_build())
+        self.assertIsNone(self.module._Developer__last_application_build)
+        self.module._set_config_field.assert_not_called()
 
-        with self.assertRaises(CommandError) as cm:
+    def test_restore_last_application_build_clears_missing_zip(self):
+        self.init()
+        self.module._Developer__module_in_dev = "dummy"
+        last = {
+            "module": "dummy",
+            "package": "/tmp/cleepapp_dummy_v1.0.0.zip",
+            "sha256": "deadbeef",
+        }
+        self.module._get_config_field = Mock(side_effect=self.mock_get_config_field({"lastbuild": last}))
+        self.module._set_config_field = Mock()
+        with patch("backend.developer.os.path.isfile", return_value=False):
+            self.assertFalse(self.module._Developer__restore_last_application_build())
+        self.assertIsNone(self.module._Developer__last_application_build)
+        self.module._set_config_field.assert_called_with("lastbuild", None)
+
+    def test_is_last_build_reusable_rejects_other_module(self):
+        self.init()
+        last = {"module": "other", "package": "/tmp/x.zip"}
+        with patch("backend.developer.os.path.isfile", return_value=True):
+            self.assertFalse(self.module._Developer__is_last_build_reusable(last, "dummy"))
+
+    def test_get_module_config_hides_lastbuild_when_not_restored(self):
+        self.init()
+        self.module._Developer__module_in_dev = "dummy"
+        self.module._Developer__last_application_build = None
+        self.module._Developer__restore_last_application_build = Mock(return_value=False)
+        self.module._get_config = Mock(
+            return_value={
+                "moduleindev": "dummy",
+                "lastbuild": {"module": "dummy", "package": "/tmp/x.zip"},
+                "devices": {},
+            }
+        )
+
+        config = self.module.get_module_config()
+
+        self.assertIsNone(config.get("lastbuild"))
+        self.assertFalse(config.get("lastbuild_stale"))
+        self.assertNotIn("devices", config)
+
+    def test_get_module_config_marks_stale_when_sources_changed(self):
+        self.init()
+        self.module._Developer__module_in_dev = "dummy"
+        self.module._Developer__last_application_build = None
+        self.module._Developer__restore_last_application_build = Mock(return_value=False)
+        last = {
+            "module": "dummy",
+            "package": "/tmp/x.zip",
+            "sources_mtime": 100.0,
+        }
+        self.module._get_config = Mock(
+            return_value={
+                "moduleindev": "dummy",
+                "lastbuild": last,
+                "devices": {},
+            }
+        )
+        self.module._Developer__last_build_is_stale = Mock(return_value=True)
+
+        config = self.module.get_module_config()
+
+        self.assertIsNone(config.get("lastbuild"))
+        self.assertTrue(config.get("lastbuild_stale"))
+        self.assertNotIn("devices", config)
+
+    def test_get_module_config_shapes_lastbuild_from_memory(self):
+        self.init()
+        self.module._Developer__module_in_dev = "dummy"
+        self.module._Developer__last_application_build = {
+            "package": "/tmp/cleepapp_dummy_v1.0.0.zip",
+            "sha256": "abc",
+            "quality": 9.0,
+            "confidence": 0.0,
+        }
+        self.module._get_config = Mock(
+            return_value={
+                "moduleindev": "dummy",
+                "lastbuild": {"module": "dummy", "package": "/tmp/old.zip"},
+                "devices": {},
+            }
+        )
+
+        config = self.module.get_module_config()
+
+        self.assertEqual(config["lastbuild"]["package"], "/tmp/cleepapp_dummy_v1.0.0.zip")
+        self.assertEqual(config["lastbuild"]["module"], "dummy")
+        self.assertEqual(config["lastbuild"]["sha256"], "abc")
+        self.assertNotIn("devices", config)
+
+    def test_get_module_config_exposes_lastcheck_for_current_module(self):
+        self.init()
+        self.module._Developer__module_in_dev = "dummy"
+        self.module._Developer__last_application_build = None
+        self.module._Developer__restore_last_application_build = Mock(return_value=False)
+        self.module._get_config = Mock(
+            return_value={
+                "moduleindev": "dummy",
+                "lastbuild": None,
+                "lastcheck": {
+                    "module": "dummy",
+                    "data": {"backend": {"errors": [], "warnings": []}},
+                },
+                "devices": {},
+            }
+        )
+
+        config = self.module.get_module_config()
+
+        self.assertEqual(config["lastcheck"]["module"], "dummy")
+        self.assertEqual(config["lastcheck"]["data"]["backend"]["errors"], [])
+        self.assertNotIn("devices", config)
+
+    def test_get_module_config_hides_lastcheck_for_other_module(self):
+        self.init()
+        self.module._Developer__module_in_dev = "dummy"
+        self.module._Developer__last_application_build = None
+        self.module._Developer__restore_last_application_build = Mock(return_value=False)
+        self.module._get_config = Mock(
+            return_value={
+                "moduleindev": "dummy",
+                "lastcheck": {
+                    "module": "other",
+                    "data": {"backend": {"errors": [], "warnings": []}},
+                },
+                "devices": {},
+            }
+        )
+
+        config = self.module.get_module_config()
+
+        self.assertIsNone(config.get("lastcheck"))
+
+    def test_get_module_config_hides_lastcheck_when_sources_newer(self):
+        self.init()
+        self.module._Developer__module_in_dev = "dummy"
+        self.module._Developer__last_application_build = None
+        self.module._Developer__restore_last_application_build = Mock(return_value=False)
+        self.module._Developer__module_sources_newest_mtime = Mock(return_value=200.0)
+        self.module._get_config = Mock(
+            return_value={
+                "moduleindev": "dummy",
+                "lastcheck": {
+                    "module": "dummy",
+                    "sources_mtime": 100.0,
+                    "data": {"backend": {"errors": [], "warnings": []}},
+                },
+                "devices": {},
+            }
+        )
+
+        config = self.module.get_module_config()
+
+        self.assertIsNone(config.get("lastcheck"))
+
+    @patch("backend.developer.EndlessConsole")
+    def test_build_application_failed(self, endless_mock):
+        self.init()
+        endless_mock.return_value = Mock()
+        self.module.build_application("dummy")
+        self.module._Developer__build_stderr = ["progress…", "Module not found: foobar"]
+        self.module._Developer__build_end_callback(2, False)
+        self.assertIsNone(self.module._Developer__last_application_build)
+
+    @patch("backend.developer.EndlessConsole")
+    def test_build_application_invalid_command_response(self, endless_mock):
+        self.init()
+        endless_mock.return_value = Mock()
+        self.module.build_application("dummy")
+        self.module._Developer__build_stdout = ['{hello: "world"}']
+        self.module._Developer__build_stderr = ["invalid json from CLI"]
+        self.module._Developer__build_end_callback(0, False)
+        self.assertIsNone(self.module._Developer__last_application_build)
+
+    @patch("backend.developer.EndlessConsole")
+    def test_build_application_already_running(self, endless_mock):
+        self.init()
+        endless_mock.return_value = Mock()
+        self.module.build_application("dummy")
+        with self.assertRaises(CommandError):
             self.module.build_application("dummy")
-        self.assertEqual(str(cm.exception), "invalid json from CLI")
+
+    @patch("backend.developer.EndlessConsole")
+    def test_cancel_build(self, endless_mock):
+        self.init()
+        task = Mock()
+        endless_mock.return_value = task
+        self.module.build_application("dummy")
+        result = self.module.cancel_build()
+        self.assertTrue(result["cancelled"])
+        task.kill.assert_called_once()
+        self.module._Developer__build_end_callback(None, True)
+        self.assertIsNone(self.module._Developer__build_task)
+
+    def test_cancel_build_not_running(self):
+        self.init()
+        with self.assertRaises(CommandError):
+            self.module.cancel_build()
+
+    def test_build_callback_updates_progress(self):
+        self.init()
+        self.module._Developer__build_percent = 10
+        self.module._Developer__emit_build_progress = Mock()
+        # EndlessConsole passes one string line per stream (not a list)
+        self.module._Developer__build_callback("packing files…", "check ok")
+        self.module._Developer__emit_build_progress.assert_called()
+        self.assertEqual(self.module._Developer__build_stdout, ["packing files…"])
+        self.assertEqual(self.module._Developer__build_stderr, ["check ok"])
+
+    def test_build_callback_parses_build_step_markers(self):
+        self.init()
+        self.module._Developer__build_percent = 5
+        self.module._Developer__emit_build_progress = Mock()
+        self.module._Developer__build_callback(
+            "CLEEP_BUILD_STEP:9/12:pylint:Check code quality\n=== [9/12] Check code quality ===",
+            None,
+        )
+        self.module._Developer__emit_build_progress.assert_called_with(
+            "pylint",
+            "Check code quality",
+            # (9-1)/12 * 100 = 66.67 → 67, capped at 95
+            67,
+        )
+        self.assertEqual(self.module._Developer__build_stdout, [])
+
+    def test_build_callback_ignores_step_headers_for_json_bucket(self):
+        self.init()
+        self.module._Developer__emit_build_progress = Mock()
+        self.module._Developer__build_callback(
+            "CLEEP_BUILD_STEP:12/12:done:Build complete\n{\"package\":\"/tmp/x.zip\"}",
+            None,
+        )
+        self.assertEqual(self.module._Developer__build_stdout, ['{"package":"/tmp/x.zip"}'])
+        self.module._Developer__emit_build_progress.assert_called_with("done", "Build complete", 95)
+
+    def test_build_callback_does_not_split_string_into_chars(self):
+        self.init()
+        self.module._Developer__build_percent = 10
+        self.module._Developer__emit_build_progress = Mock()
+        self.module._Developer__build_callback(None, "Module not found: foobar")
+        self.assertEqual(self.module._Developer__build_stderr, ["Module not found: foobar"])
+        message = self.module._Developer__cli_failure_message(
+            {"stdout": self.module._Developer__build_stdout, "stderr": self.module._Developer__build_stderr},
+            "fallback",
+        )
+        self.assertEqual(message, "Module not found: foobar")
 
     def test_download_application(self):
         self.init()
@@ -1010,15 +1297,28 @@ class TestDeveloper(unittest.TestCase):
         # Avoid immediate interval flush (last_flush=0) so size batching is testable.
         self.module._Developer__tests_last_flush = time.time()
 
+        # stdout-only lines batch to BUFFER_SIZE then flush once
         for i in range(self.module.BUFFER_SIZE):
-            self.module._Developer__tests_callback("stdout", "stderr")
+            self.module._Developer__tests_callback("line%s" % i, None)
         params = self.session.get_last_event_params("developer.tests.output")
         logging.debug("Params: %s" % params)
 
         self.assertEqual(self.session.event_call_count("developer.tests.output"), 1)
         self.assertEqual(
             params["messages"],
-            ["stdoutstderr"] * self.module.BUFFER_SIZE,
+            ["line%s" % i for i in range(self.module.BUFFER_SIZE)],
+        )
+
+    def test_tests_callback_keeps_stdout_and_stderr_separate(self):
+        self.init()
+        self.module._Developer__tests_task = Mock()
+        self.module._Developer__tests_last_flush = time.time()
+
+        self.module._Developer__tests_callback("phase banner", "coverage row")
+
+        self.assertEqual(
+            self.module._Developer__tests_buffer,
+            ["phase banner", "coverage row"],
         )
 
     def test_tests_callback_filters_coverage_ctracer_noise(self):
@@ -1109,6 +1409,9 @@ class TestDeveloper(unittest.TestCase):
         self.assertIn("Phase: unit tests", cmd)
         self.assertIn("Phase: coverage release gate", cmd)
         self.assertNotIn("Phase: functional tests", cmd)
+        # stderr→stdout merge keeps phase banners ordered vs coverage logs
+        self.assertTrue(cmd.strip().startswith("("))
+        self.assertIn("2>&1", cmd)
         self.module._Developer__stop_tests_flush_timer()
 
     @patch("backend.developer.EndlessConsole")
@@ -1121,6 +1424,7 @@ class TestDeveloper(unittest.TestCase):
         self.assertIn("--functional", cmd)
         self.assertIn("modtestscov", cmd)
         self.assertIn("Phase: functional tests", cmd)
+        self.assertIn("2>&1", cmd)
         self.module._Developer__stop_tests_flush_timer()
 
     def test_launch_tests_already_running(self):
@@ -1440,6 +1744,20 @@ class TestDeveloper(unittest.TestCase):
             {"returncode": 0, "stdout": ["inactive"], "stderr": []},
         ]
         self.module._Developer__ensure_watch_service()
+        self.assertEqual(console_mock.return_value.command.call_count, 3)
+
+    @patch("backend.developer.Console")
+    def test_ensure_watch_service_active_on_stderr_legacy_cli(self, console_mock):
+        """Old cleepcli logged status via logging.info → stderr; must not warn as inactive."""
+        self.init()
+        console_mock.return_value.command.side_effect = [
+            {"returncode": 0, "stdout": [], "stderr": []},
+            {"returncode": 0, "stdout": [], "stderr": []},
+            {"returncode": 0, "error": True, "stdout": [], "stderr": ["active"]},
+        ]
+        with patch.object(self.module.logger, "warning") as warn_mock:
+            self.module._Developer__ensure_watch_service()
+        warn_mock.assert_not_called()
         self.assertEqual(console_mock.return_value.command.call_count, 3)
 
     @patch("backend.developer.os.path.isdir", return_value=False)
@@ -2215,6 +2533,32 @@ class TestsDeveloperCheckProgressEvent(unittest.TestCase):
         self.assertCountEqual(
             self.event.EVENT_PARAMS,
             ["step", "label", "index", "total", "percent"],
+        )
+
+
+class TestsDeveloperBuildProgressEvent(unittest.TestCase):
+    def setUp(self):
+        logging.basicConfig(
+            level=LOG_LEVEL,
+            format="%(asctime)s %(name)s:%(lineno)d %(levelname)s : %(message)s",
+        )
+        self.session = session.TestSession(self)
+        self.event = self.session.setup_event(DeveloperBuildProgressEvent)
+
+    def test_event_params(self):
+        self.assertCountEqual(
+            self.event.EVENT_PARAMS,
+            [
+                "step",
+                "label",
+                "percent",
+                "done",
+                "success",
+                "cancelled",
+                "error",
+                "module",
+                "package",
+            ],
         )
 
 

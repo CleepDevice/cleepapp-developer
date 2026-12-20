@@ -1,9 +1,36 @@
 # Changelog
 
-## [4.0.0] - 2026-12-06
+## [4.0.0] - 2026-12-20
+
+### Added
+
+- Release Build: live progress bar with Cancel beside the gauge (`developer.build.progress`)
+- Build failure UI: keep full CLI error text (EndlessConsole lines are strings, not char-iterated)
+- Release Build: restore last package after Cleep restart when the zip still exists and module sources are not newer (mtime snapshot at Analyze/Build; `rsync -a` keeps times)
+- Release Build: reload developer config on page enter / after build so Download/Publish survive leave→return (boot-time getModuleConfig cache was stale)
+- Release Build: keep last successful build module on developerService so Download/Publish survive leave→return in the same Desktop session
+- Release Build: push `module`/`package` on build-success event and patch Desktop config cache; apply cached config before reload on page enter
+- Fix developer config page crash: do not call `__loadConfig()` during controller construction (helpers not defined yet)
+- Release Build: sticky `packageReady` on developerService + success note so Download/Publish survive leave→return (config reload race was clearing the flag)
+- Release Build: keep last Analyze report on developerService so Build stays unlocked after leave→return without re-clicking Analyze
+- Release Build: persist last Analyze report in `developer.conf` (`lastcheck`) and restore it on page enter so Build unlocks after reload; show Download/Publish even when the report is missing
+- Release Build: drop restored package/Analyze when sources changed since the snapshot; refresh Release state after Desktop sync
+- Release Build: gray note when a previous zip still exists but sources changed, so a rebuild is required
+
+### Fixed
+
+- Tests console: stop mixing phase banners with the coverage table (merge CLI stderr into stdout; never glue stdout+stderr lines in one RPC message)
+- Release Build: drop redundant “Building application…” toast (progress bar is enough)
+- Release Build: replace the success toast with a green card above the Build button (same place as the failure card)
+- Release Build: show the success/failure cards in the progress-gauge slot under Build, so the gauge is replaced in place
+- Ensure watch: do not ERROR when `watchsvc status` is `active` on stderr (old CLI); warn only if truly inactive
 
 ### Changed
 
+- Require `cleepcli>=1.50.25` (`modtests` installs Cleep test helpers `boddle` / `responses` by default)
+- Require `cleepcli>=1.50.24` (`modbuild` auto-purges previous `cleepapp_<module>_*.zip` under /tmp)
+- Require `cleepcli>=1.50.23` (`watchsvc status` on stdout — no false “cleep-watch not active” ERROR)
+- Require `cleepcli>=1.50.22` (`modbuild` `CLEEP_BUILD_STEP` markers for real build progress)
 - Require `cleepcli>=1.50.20` (`modtestscov --threshold` human report parse; avoids false exit 1 after green unit tests)
 - Tests tab: print coverage once (drop `modtests --coverage`; gate step still runs `modtestscov --threshold 7`)
 - Require `cleepcli>=1.50.19` (pytest `-v` + unbuffered output for live test console)
